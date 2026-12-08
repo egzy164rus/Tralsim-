@@ -1,0 +1,390 @@
+"""Генерация бесшовных текстур для карты (фасады, крыши, асфальт, трава, вода).
+
+Модуль фасада = 3×3 м (один этаж, одно окно), 512 px → ~171 px/м.
+Модуль покрытий = 8×8 м, 512 px → 64 px/м.
+Результат: web/tex/*.png
+"""
+import math, os, random
+import numpy as np
+from PIL import Image, ImageDraw, ImageFilter
+
+OUT = "web/tex"
+os.makedirs(OUT, exist_ok=True)
+R = random.Random(7)
+rng = np.random.default_rng(7)
+
+
+def noise(h, w, scale=1.0, octaves=3, seed=None):
+    """Фрактальный шум в [0,1] c бесшовным тайлингом (через сумму синусов-гармоник)."""
+    r = np.random.default_rng(seed if seed is not None else hash((h, w, scale)) % 2**32)
+    out = np.zeros((h, w))
+    amp, freq = 1.0, 1.0
+    for _ in range(octaves):
+        gh = max(2, int(h * freq / (8 * scale)))
+        gw = max(2, int(w * freq / (8 * scale)))
+        g = r.random((gh, gw))
+        img = Image.fromarray((g * 255).astype(np.uint8)).resize((w, h), Image.BICUBIC)
+        out += amp * (np.asarray(img, dtype=np.float32) / 255.0)
+        amp *= 0.5
+        freq *= 2
+    out -= out.min()
+    out /= max(1e-6, out.max())
+    return out
+
+
+def cnv(arr):
+    return Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))
+
+
+def tint(base, nz, amount=18):
+    a = np.zeros((*nz.shape, 3), np.float32)
+    a[..., 0] = base[0]; a[..., 1] = base[1]; a[..., 2] = base[2]
+    d = (nz - 0.5)[..., None] * amount * 2
+    return a + d
+
+
+def speckle(img, count=3000, bright=40, dark=40, seed=1):
+    r = random.Random(seed)
+    d = ImageDraw.Draw(img)
+    w, h = img.size
+    for _ in range(count):
+        x, y = r.randrange(w), r.randrange(h)
+        s = r.choice([1, 1, 1, 2])
+        c = r.randint(-dark, bright)
+        px = img.getpixel((x, y))
+        d.rectangle([x, y, x + s, y + s],
+                    fill=tuple(max(0, min(255, px[i] + c)) for i in range(3)))
+    return img
+
+
+def wrap_blur(img, rad=1.2):
+    """Размытие с заворотом краёв — сохраняет бесшовность."""
+    a = np.asarray(img, dtype=np.float32)
+    t = np.concatenate([a[-8:], a, a[:8]], axis=0)
+    t = np.concatenate([t[:, -8:], t, t[:, :8]], axis=1)
+    im = Image.fromarray(t.astype(np.uint8)).filter(ImageFilter.GaussianBlur(rad))
+    b = np.asarray(im)
+    return Image.fromarray(b[8:-8, 8:-8])
+
+
+# --------------------------------------------------------------- фасады
+
+def facade(kind, wall=(176, 168, 154), windows=True, brick=None, siding=False,
+           glass=(70, 84, 96), frame=(238, 238, 232), bay=1.0, balcony=False,
+           ribbon=False, size=512, seed=3):
+    """Один этаж × один оконный шаг (3×3 м)."""
+    S = size
+    px = S / 3.0
+    nz = noise(S, S, scale=0.6, octaves=4, seed=seed)
+    arr = tint(wall, nz, 14)
+
+    if brick:
+        bc, mortar = brick
+        img = cnv(arr)
+        d = ImageDraw.Draw(img)
+        bh, bw = int(0.075 * px), int(0.25 * px)     # 7.5 × 25 см
+        row = 0
+        y = -bh
+        while y < S + bh:
+            off = 0 if row % 2 == 0 else bw // 2
+            x = -bw + off
+            while x < S + bw:
+                j = random.Random(seed * 1000 + row * 97 + x)
+                dv = j.randint(-9, 9)
+                c = tuple(max(0, min(255, bc[i] + dv)) for i in range(3))
+                d.rectangle([x + 1, y + 1, x + bw - 1, y + bh - 1], fill=c)
+                x += bw
+            y += bh
+            row += 1
+        arr = np.asarray(img, dtype=np.float32)
+        arr = arr * 0.85 + np.stack([nz * 40] * 3, -1) * 0.15 + 40
+
+    if siding:
+        img = cnv(arr)
+        d = ImageDraw.Draw(img)
+        ph = int(0.22 * px)
+        for i, y in enumerate(range(-ph, S + ph, ph)):
+            d.line([(0, y), (S, y)], fill=(120, 104, 84), width=2)
+            d.line([(0, y + 2), (S, y + 2)], fill=(210, 196, 176), width=1)
+        arr = np.asarray(img, dtype=np.float32)
+
+    img = cnv(arr)
+    d = ImageDraw.Draw(img)
+
+    # межэтажный шов (плита перекрытия) и тень под ним
+    d.rectangle([0, 0, S, max(2, int(0.035 * px))], fill=(126, 120, 110))
+    d.rectangle([0, max(2, int(0.035 * px)), S, max(4, int(0.07 * px))],
+                fill=(150, 144, 132))
+    # вертикальные швы панелей
+    if kind in ("panel", "plaster"):
+        for x in (0, S - 2):
+            d.rectangle([x, 0, x + 2, S], fill=(132, 126, 116))
+
+    if windows:
+        if ribbon:
+            # ленточное остекление промзданий
+            y0, y1 = int(1.15 * px), int(2.25 * px)
+            d.rectangle([0, y0, S, y1], fill=glass)
+            for x in range(0, S, int(0.75 * px)):
+                d.line([(x, y0), (x, y1)], fill=frame, width=max(2, int(0.05 * px)))
+            d.line([(0, y0), (S, y0)], fill=frame, width=max(2, int(0.05 * px)))
+            d.line([(0, y1), (S, y1)], fill=frame, width=max(2, int(0.05 * px)))
+        else:
+            ww = 1.5 * bay
+            x0 = int((3.0 - ww) / 2 * px)
+            x1 = int(x0 + ww * px)
+            y0, y1 = int(0.95 * px), int(2.45 * px)
+            # откос и подоконник
+            d.rectangle([x0 - 3, y0 - 3, x1 + 3, y1 + 4], fill=(206, 200, 188))
+            d.rectangle([x0, y0, x1, y1], fill=glass)
+            # блик на стекле
+            for i in range(y1 - y0):
+                t = i / max(1, y1 - y0)
+                c = int(18 * math.sin(t * 2.4))
+                d.line([(x0, y0 + i), (x1, y0 + i)],
+                       fill=tuple(max(0, min(255, glass[k] + c)) for k in range(3)))
+            # рамы и импосты
+            fw = max(3, int(0.06 * px))
+            d.rectangle([x0, y0, x1, y1], outline=frame, width=fw)
+            d.line([((x0 + x1) // 2, y0), ((x0 + x1) // 2, y1)], fill=frame, width=fw)
+            d.line([(x0, (y0 + y1) // 2), (x1, (y0 + y1) // 2)], fill=frame, width=max(2, fw - 1))
+            # подоконник
+            d.rectangle([x0 - 4, y1 + 2, x1 + 4, y1 + 6], fill=(226, 222, 212))
+
+    if balcony:
+        # остеклённая лоджия на всю ширину модуля
+        d.rectangle([int(0.12 * px), int(0.5 * px), int(2.88 * px), int(2.6 * px)],
+                    fill=(118, 132, 140))
+        for i in range(6):
+            x = int((0.12 + i * 0.46) * px)
+            d.line([(x, int(0.5 * px)), (x, int(2.6 * px))], fill=(206, 208, 204), width=3)
+        d.rectangle([int(0.12 * px), int(0.5 * px), int(2.88 * px), int(0.72 * px)],
+                    fill=(188, 192, 190))
+        d.rectangle([int(0.12 * px), int(2.42 * px), int(2.88 * px), int(2.6 * px)],
+                    fill=(150, 150, 146))
+
+    img = wrap_blur(img, 0.4)
+    img = speckle(img, count=1400, bright=10, dark=14, seed=seed + 5)
+    return img
+
+
+def roof_tile(size=512):
+    S = size
+    nz = noise(S, S, scale=1.4, octaves=4, seed=11)
+    arr = tint((116, 116, 112), nz, 22)
+    img = cnv(arr)
+    d = ImageDraw.Draw(img)
+    # битумные полосы
+    for y in range(0, S, S // 4):
+        d.line([(0, y), (S, y)], fill=(96, 96, 92), width=3)
+    # заплатки
+    for _ in range(14):
+        x, y = random.randrange(S), random.randrange(S)
+        w, h = random.randint(20, 70), random.randint(14, 50)
+        d.rectangle([x, y, x + w, y + h], fill=(104, 104, 100))
+    img = speckle(img, 6000, bright=26, dark=22, seed=12)
+    return wrap_blur(img, 0.5)
+
+
+def asphalt_tile(size=512):
+    S = size
+    nz = noise(S, S, scale=1.2, octaves=4, seed=21)
+    arr = tint((118, 119, 122), nz, 16)
+    img = cnv(arr)
+    img = speckle(img, 9000, bright=34, dark=26, seed=22)
+    d = ImageDraw.Draw(img)
+    # трещины
+    for _ in range(5):
+        x, y = random.randrange(S), random.randrange(S)
+        pts = [(x, y)]
+        for _ in range(9):
+            x += random.randint(-26, 26); y += random.randint(-26, 26)
+            pts.append((x, y))
+        d.line(pts, fill=(66, 67, 70), width=1)
+    return wrap_blur(img, 0.35)
+
+
+def concrete_tile(size=512):
+    S = size
+    nz = noise(S, S, scale=1.0, octaves=4, seed=31)
+    arr = tint((176, 174, 168), nz, 14)
+    img = cnv(arr)
+    d = ImageDraw.Draw(img)
+    step = S // 4
+    for i in range(0, S, step):
+        d.line([(i, 0), (i, S)], fill=(150, 148, 142), width=2)
+        d.line([(0, i), (S, i)], fill=(150, 148, 142), width=2)
+    img = speckle(img, 4000, bright=12, dark=14, seed=32)
+    return wrap_blur(img, 0.4)
+
+
+def grass_tile(size=512):
+    S = size
+    nz = noise(S, S, scale=0.8, octaves=5, seed=41)
+    base = np.stack([np.full((S, S), 104.0), np.full((S, S), 116.0), np.full((S, S), 84.0)], -1)
+    base += (nz - 0.5)[..., None] * np.array([30, 34, 26])
+    img = cnv(base)
+    d = ImageDraw.Draw(img)
+    for _ in range(3500):
+        x, y = random.randrange(S), random.randrange(S)
+        c = (random.randint(88, 124), random.randint(104, 138), random.randint(72, 100))
+        d.line([(x, y), (x + random.randint(-2, 2), y - random.randint(2, 5))], fill=c, width=1)
+    return wrap_blur(img, 0.3)
+
+
+def dirt_tile(size=512):
+    S = size
+    nz = noise(S, S, scale=1.0, octaves=4, seed=51)
+    arr = tint((142, 128, 106), nz, 24)
+    img = cnv(arr)
+    img = speckle(img, 5000, bright=18, dark=20, seed=52)
+    return wrap_blur(img, 0.6)
+
+
+def water_normal(size=256):
+    S = size
+    h = noise(S, S, scale=0.7, octaves=4, seed=61)
+    h = (h * 255).astype(np.float32)
+    gx = np.roll(h, -1, axis=1) - np.roll(h, 1, axis=1)
+    gy = np.roll(h, -1, axis=0) - np.roll(h, 1, axis=0)
+    nx = -gx * 0.6
+    ny = -gy * 0.6
+    nz = np.full_like(nx, 255.0)
+    L = np.sqrt(nx ** 2 + ny ** 2 + nz ** 2)
+    arr = np.stack([nx / L * 0.5 + 0.5, ny / L * 0.5 + 0.5, nz / L * 0.5 + 0.5], -1) * 255
+    return cnv(arr)
+
+
+def shopfront(size=512):
+    """Первый этаж: витрины, входы, цоколь."""
+    S = size
+    px = S / 3.0
+    nz = noise(S, S, scale=0.7, octaves=4, seed=71)
+    arr = tint((168, 160, 148), nz, 12)
+    img = cnv(arr)
+    d = ImageDraw.Draw(img)
+    # цоколь
+    d.rectangle([0, S - int(0.45 * px), S, S], fill=(96, 94, 90))
+    # витрины
+    y0, y1 = int(0.35 * px), int(2.35 * px)
+    d.rectangle([int(0.12 * px), y0, int(1.55 * px), y1], fill=(58, 72, 84))
+    d.rectangle([int(1.75 * px), y0, int(2.88 * px), y1], fill=(72, 86, 96))
+    for x0, x1 in ((int(0.12 * px), int(1.55 * px)), (int(1.75 * px), int(2.88 * px))):
+        d.rectangle([x0, y0, x1, y1], outline=(226, 222, 214), width=5)
+        d.line([((x0 + x1) // 2, y0), ((x0 + x1) // 2, y1)], fill=(210, 206, 198), width=4)
+        for i in range(y1 - y0):
+            t = i / max(1, y1 - y0)
+            c = int(26 * math.sin(t * 2.1))
+            d.line([(x0 + 3, y0 + i), (x1 - 3, y0 + i)],
+                   fill=(66 + c, 80 + c, 92 + c))
+        d.rectangle([x0 - 3, y0 - 3, x1 + 3, y0], fill=(120, 116, 110))
+    # дверь
+    d.rectangle([int(1.58 * px), int(0.6 * px), int(1.72 * px), int(2.5 * px)], fill=(74, 66, 58))
+    # козырёк
+    d.rectangle([0, int(2.55 * px), S, int(2.68 * px)], fill=(140, 134, 126))
+    img = wrap_blur(img, 0.4)
+    return speckle(img, 900, bright=8, dark=10, seed=72)
+
+
+def modern_glass(size=512):
+    """Витражный фасад для высоток."""
+    S = size
+    px = S / 3.0
+    nz = noise(S, S, scale=0.5, octaves=3, seed=81)
+    arr = tint((92, 108, 122), nz, 10)
+    img = cnv(arr)
+    d = ImageDraw.Draw(img)
+    for i in range(0, S + 1, int(0.75 * px)):
+        d.line([(i, 0), (i, S)], fill=(186, 194, 200), width=3)
+    for j in range(0, S + 1, int(0.75 * px)):
+        d.line([(0, j), (S, j)], fill=(186, 194, 200), width=3)
+    # отражения
+    for k in range(40):
+        x = random.randrange(0, S - 40)
+        y0 = random.randrange(0, S - 40)
+        w = random.randint(8, 40)
+        h = random.randint(20, 90)
+        d.rectangle([x, y0, x + w, min(S, y0 + h)], fill=(120, 140, 156))
+    img = wrap_blur(img, 0.3)
+    return speckle(img, 1200, bright=10, dark=12, seed=82)
+
+
+def tree_texture(size=256, seed=77, conifer=False):
+    S = size
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    r = random.Random(seed)
+    cx, cy = S / 2, S * 0.42
+    if conifer:
+        # ель: ярусы ветвей
+        for i in range(26):
+            yy = S * 0.08 + i * S * 0.032
+            half = S * (0.05 + i * 0.0115)
+            g = r.randint(88, 128)
+            d.ellipse([cx - half, yy, cx + half, yy + S * 0.07],
+                      fill=(max(0, g - 34), min(255, g + 12), max(0, g - 52), 255))
+    else:
+        # лиственное: набор перекрывающихся пятен
+        for _ in range(220):
+            a = r.uniform(0, math.tau)
+            rad = r.uniform(0, S * 0.34)
+            x = cx + math.cos(a) * rad * 1.05
+            y = cy + math.sin(a) * rad * 0.92
+            rr = r.uniform(S * 0.045, S * 0.11)
+            g = r.randint(112, 176)
+            d.ellipse([x - rr, y - rr, x + rr, y + rr],
+                      fill=(max(0, g - 44), min(255, g + 10), max(0, g - 62), r.randint(190, 255)))
+    d.rectangle([cx - S * 0.016, S * 0.58, cx + S * 0.016, S * 0.99],
+                fill=(126, 104, 76, 255))
+    return img.filter(ImageFilter.GaussianBlur(0.6))
+
+
+def main():
+    tex = {}
+    tex["facade_panel_grey"] = facade("panel", (176, 168, 154), seed=3)
+    tex["facade_panel_beige"] = facade("panel", (198, 184, 160), seed=4)
+    tex["facade_panel_white"] = facade("panel", (208, 206, 198), glass=(86, 100, 112), seed=5)
+    tex["facade_brick_silicate"] = facade("brick", (206, 198, 182),
+                                          brick=((214, 206, 190), (196, 190, 176)), seed=6)
+    tex["facade_brick_red"] = facade("brick", (150, 96, 78),
+                                     brick=((162, 100, 80), (176, 158, 140)), seed=7)
+    tex["facade_plaster"] = facade("plaster", (206, 190, 164), glass=(64, 78, 92), seed=8)
+    tex["facade_loggia"] = facade("plaster", (198, 182, 158), balcony=True, seed=9)
+    tex["facade_industrial"] = facade("industrial", (150, 152, 150), ribbon=True, seed=10)
+    tex["facade_house"] = facade("house", (196, 178, 150), siding=True,
+                                 glass=(72, 84, 92), seed=11)
+    tex["facade_panel_blue"] = facade("panel", (168, 178, 186), glass=(78, 94, 108), seed=13)
+    tex["facade_panel_terra"] = facade("panel", (188, 156, 128), seed=14)
+    tex["facade_brick_yellow"] = facade("brick", (196, 176, 132),
+                                        brick=((206, 186, 140), (186, 170, 140)), seed=15)
+    tex["facade_panel_small"] = facade("panel", (186, 178, 164), glass=(74, 88, 100), bay=1.15, seed=16)
+    tex["facade_modern_glass"] = modern_glass()
+    tex["facade_shopfront"] = shopfront()
+    tex["roof_metal"] = facade("industrial", (150, 152, 152), ribbon=False, windows=False, seed=17)
+    tex["roof_flat"] = roof_tile()
+    tex["asphalt"] = asphalt_tile()
+    tex["concrete"] = concrete_tile()
+    tex["grass"] = grass_tile()
+    tex["dirt"] = dirt_tile()
+    tex["water_normal"] = water_normal()
+    tex["tree"] = tree_texture()
+    tex["tree2"] = tree_texture(seed=91, conifer=True)
+
+    for k, im in tex.items():
+        im.save(os.path.join(OUT, k + ".png"), optimize=True)
+        print(f"{k}.png  {im.size[0]}×{im.size[1]}")
+
+    # контактный лист для проверки
+    cols = 5
+    items = list(tex.items())
+    rows = (len(items) + cols - 1) // cols
+    sheet = Image.new("RGB", (cols * 260, rows * 260), (245, 245, 245))
+    for i, (k, im) in enumerate(items):
+        t = im.convert("RGB").resize((250, 250), Image.LANCZOS)
+        sheet.paste(t, ((i % cols) * 260 + 5, (i // cols) * 260 + 5))
+    sheet.save("out/textures_sheet.png")
+    print("out/textures_sheet.png")
+
+
+if __name__ == "__main__":
+    main()

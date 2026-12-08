@@ -1,0 +1,7 @@
+# Пайплайн данных и текстуры (веб-часть зависимостей не имеет)
+numpy>=2.0,<3
+Pillow>=11,<14
+requests>=2.32,<3
+matplotlib>=3.9,<4      # только для проверочных планов (scripts/plot_plan.py)
+scipy>=1.14,<2          # размытие в scripts/make_textures.py
+playwright>=1.45        # скриншоты и проверки в headless-браузере

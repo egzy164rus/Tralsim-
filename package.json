@@ -1,0 +1,25 @@
+{
+  "name": "chelyabinsk-3d",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Играбельная 3D-карта Курчатовского района Челябинска (OSM → Three.js / Godot)",
+  "type": "module",
+  "scripts": {
+    "serve": "python3 scripts/serve.py 8000",
+    "test": "node scripts/test_terrain.mjs && node scripts/test_drive.mjs && node scripts/test_wires.mjs && node scripts/test_precip.mjs && node scripts/test_audio.mjs",
+    "test:drive": "node scripts/test_drive.mjs",
+    "test:wires": "node scripts/test_wires.mjs",
+    "test:precip": "node scripts/test_precip.mjs",
+    "test:audio": "node scripts/test_audio.mjs",
+    "check:network": "python3 scripts/check_network.py",
+    "textures": "python3 scripts/make_textures.py --one",
+    "export:glb": "python3 scripts/export_gltf.py kurchatovsky",
+    "test:terrain": "node scripts/test_terrain.mjs",
+    "terrain": "python3 scripts/fetch_terrain.py",
+    "quadrants": "bash scripts/fetch_quadrants.sh"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
+}

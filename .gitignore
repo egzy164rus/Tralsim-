@@ -1,0 +1,36 @@
+# --- артефакты сборки (пересобираются скриптами) ---
+out/
+*.glb
+*.zip
+!/release/*.md
+data/*_raw.json
+data/*_raw.json.gz
+data/*_raw.json.gz.tmp
+data/*.hgt.gz
+data/*_geo/
+/tmp/
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# --- Node ---
+node_modules/
+npm-debug.log*
+package-lock.json
+
+# --- тесты/скриншоты ---
+test-results/
+playwright-report/
+.playwright-cli/
+*.png.tmp
+
+# --- система и редакторы ---
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

@@ -1,0 +1,51 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#12181f}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"./vendor/three.module.js"}}</script></head><body>
+<script type="module">
+import * as THREE from 'three';
+import { createPrecipitation } from './precip.js';
+window.__err = [];
+window.addEventListener('error', e => window.__err.push(String(e.message)));
+const W = innerWidth, H = innerHeight;
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(1); renderer.setSize(W, H);
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#2a3440');
+scene.fog = new THREE.Fog('#2a3440', 60, 200);
+const camera = new THREE.PerspectiveCamera(55, W / H, 0.1, 800);
+camera.position.set(0, 8, 0);
+camera.lookAt(0, 4, -20);
+// «дорога» и пара «домов», чтобы видеть масштаб
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(200, 200),
+  new THREE.MeshStandardMaterial({ color: '#3a3f45', roughness: 1 }));
+ground.rotation.x = -Math.PI / 2; scene.add(ground);
+for (let i = 0; i < 6; i++) {
+  const b = new THREE.Mesh(new THREE.BoxGeometry(8, 12 + i * 3, 8),
+    new THREE.MeshStandardMaterial({ color: '#6a7078', roughness: 0.9 }));
+  b.position.set(-30 + i * 12, (12 + i * 3) / 2, -35 - (i % 3) * 14); scene.add(b);
+}
+scene.add(new THREE.HemisphereLight('#cfd8e3', '#3a3f45', 1.4));
+const sun = new THREE.DirectionalLight('#fff3e0', 1.1); sun.position.set(30, 60, 20); scene.add(sun);
+
+const P = createPrecipitation(THREE);
+P.attach(scene);
+const qs = new URLSearchParams(location.search);
+const kind = qs.get('w') || 'rain';
+if (qs.get('day')) {
+  scene.background = new THREE.Color('#a8c4d8'); scene.fog = new THREE.Fog('#a8c4d8', 80, 260);
+}
+P.set(kind);
+
+let t = 0, n = 0;
+function frame() {
+  t += 1 / 60; n++;
+  P.update(camera, 1 / 60, renderer);
+  renderer.render(scene, camera);
+  if (n === 45) {
+    window.__ok = { kind, calls: renderer.info.render.calls, points: renderer.info.render.points,
+                    errors: window.__err.slice(0, 5) };
+  }
+  requestAnimationFrame(frame);
+}
+frame();
+</script></body></html>
