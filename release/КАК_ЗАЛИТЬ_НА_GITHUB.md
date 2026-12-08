@@ -1,5 +1,11 @@
 # Как залить проект на GitHub (и получить ссылку с PWA)
 
+> **Уже сделано:** репозиторий <https://github.com/Egzy164rus/Tralsim->, ветка `main` (код) и
+> `gh-pages` (собранная карта), карта живёт на <https://egzy164rus.github.io/Tralsim-/>.
+> Деплой автоматический: пуш в `main` → workflow «Публикация на GitHub Pages» → ветка `gh-pages`.
+> В настройках стоит **Settings → Pages → Source: Deploy from a branch → `gh-pages` → `/ (root)`**.
+> Ниже — та же инструкция с нуля, если понадобится новый репозиторий.
+
 Репозиторий уже подготовлен: `git init`, ветка `main`, один коммит, 131 файл, 45 МБ.
 Внутри `.gitignore` уже исключено лишнее (сборки `release/*.zip`, сырые выгрузки OSM, тайл высот),
 а в `.github/workflows/` лежат два готовых workflow: **публикация на Pages** и **прогон тестов**.
@@ -79,7 +85,9 @@ git log --oneline -1
 ## 3. Включить GitHub Pages (это даёт ссылку с PWA)
 
 1. В репозитории: **Settings → Pages**.
-2. **Source:** «GitHub Actions» (не «Deploy from a branch»).
+2. **Source:** «Deploy from a branch», ветка **`gh-pages`**, папка **`/ (root)`** — эту ветку
+   создаёт workflow сам при первом пуше. (Вариант «GitHub Actions» тоже поддерживается
+   запасным job-ом в `pages.yml`, но с веткой проще: не зависит от прав токена.)
 3. Открыть вкладку **Actions** — workflow «Публикация на GitHub Pages» пойдёт сам после пуша
    (или запустить вручную: Actions → нужный workflow → Run workflow).
 4. Через 1–2 минуты карта будет здесь:

@@ -7,6 +7,10 @@
 ![дождь](release/screens/precip_rain.png)
 ![снег](release/screens/precip_snow.png)
 
+**Живая карта:** <https://egzy164rus.github.io/Tralsim-/> ·
+[`?drive=1`](https://egzy164rus.github.io/Tralsim-/?drive=1) — вождение ·
+[`?q=se`](https://egzy164rus.github.io/Tralsim-/?q=se) — район ЧМК
+
 ## Быстрый старт
 
 ```bash
@@ -113,6 +117,13 @@ python3 scripts/export_gltf.py kurchatovsky                         # → GLB (~
 
 Дополнительные районы: `npm run quadrants` → `scripts/fetch_quadrants.sh` (2 выгрузки OSM: СВ к ЧКПЗ, ЮВ к ЧМК),
 результат — `web/map_ne.json` и `web/map_se.json`, список районов в `web/quadrants.json`.
+
+## Публикация
+
+`.github/workflows/pages.yml` при каждом пуше в `main` собирает папку `web/` в ветку **`gh-pages`**
+(и параллельно пробует артефакт для источника «GitHub Actions»). В настройках репозитория:
+**Settings → Pages → Source: Deploy from a branch → `gh-pages` → `/ (root)`**.
+`.github/workflows/tests.yml` прогоняет `npm test` (рельеф, физика, КС, осадки, звук) без GPU.
 
 ## PWA
 
