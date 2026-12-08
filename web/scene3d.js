@@ -3430,6 +3430,7 @@ async function boot() {
         } catch (e) { /* файла нет — карта просто меньше */ }
       }
     } catch (e) { /* списка квадрантов может не быть */ }
+    initQuadrantUI();          // галочки районов доступны сразу, не ждём сборки сцены
     meta = mapData.meta;
 
     $('title').textContent = meta.title || 'Карта';
@@ -3493,7 +3494,6 @@ async function boot() {
     buildLabels();
     rebuildUserRoads(); await tick('надписи');
 
-    initQuadrantUI();
     applyPreset('iso');
     applyTime(13.5);
     setWeather('clear');
