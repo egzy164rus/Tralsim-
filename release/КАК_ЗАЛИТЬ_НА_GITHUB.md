@@ -28,7 +28,29 @@
 4. **Не** ставить галочки «Add a README», «Add .gitignore», «Choose a license» — они уже есть в проекте.
 5. Нажать **Create repository**.
 
-## 2. Запушить (проект уже в рабочей папке `/home/user/citymap`)
+## 1а. Самый быстрый путь (SSH-ключ, без паролей и токенов)
+
+Ключ уже сгенерирован в песочнице, нужен только публичный ключ:
+
+```bash
+cat /home/user/.ssh/github_deploy.pub
+```
+
+1. Вставить этот публичный ключ в GitHub: **Settings → SSH and GPG keys → New SSH key**
+   (или в репозиторий: **Settings → Deploy keys → Add deploy key** + «Allow write access»).
+2. Создать пустой репозиторий (`github.com/new`, без README и лицензии).
+3. Залить одной командой:
+
+```bash
+cd /home/user/citymap
+bash release/ЗАЛИТЬ_НА_GITHUB.sh ВАШ_ЛОГИН/chelyabinsk-3d
+```
+
+Скрипт сам добавит remote, проверит доступ и, если порт 22 закрыт, переключится на `ssh.github.com:443`.
+Приватный ключ лежит в песочнице (`/home/user/.ssh/github_deploy`) — после заливки его можно отозвать
+в GitHub (Settings → SSH keys → Delete), на код это не влияет.
+
+## 2. Запушить вручную (проект уже в рабочей папке `/home/user/citymap`)
 
 Вариант HTTPS (GitHub спросит логин и **Personal Access Token** вместо пароля —
 токен: Settings → Developer settings → Personal access tokens → Fine-grained, права `Contents: Read and write`):
