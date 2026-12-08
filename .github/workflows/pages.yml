@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write      # нужно для публикации в ветку gh-pages
   pages: write
   id-token: write
 
@@ -15,16 +15,38 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  deploy:
+  # Основной способ: собираем web/ в ветку gh-pages.
+  # Работает с источником Pages «Deploy from a branch → gh-pages → /(root)»
+  # и не требует, чтобы у репозитория уже был включён источник «GitHub Actions».
+  gh-pages:
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Публикация web/ в ветку gh-pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./web
+          publish_branch: gh-pages
+          force_orphan: true
+          commit_message: "Сборка карты: ${{ github.event.head_commit.message }}"
+          enable_jekyll: false
+
+  # Второй способ: артефакт + deploy-pages, если источник Pages — «GitHub Actions».
+  # Падение этого шага не считается провалом сборки: ветка gh-pages уже опубликована.
+  actions-artifact:
+    runs-on: ubuntu-latest
+    continue-on-error: true
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
+        continue-on-error: true
       - uses: actions/upload-pages-artifact@v3
         with:
           path: web
       - id: deployment
         uses: actions/deploy-pages@v4
+        continue-on-error: true
