@@ -657,11 +657,11 @@ function buildGround() {
   /* Земля строится двумя плитами.
    * Раньше была одна на 30 км с шагом 125 м: на склонах её треугольники уходили выше
    * дорог на 1–7 м и «трава прорастала» прямо на асфальте. Теперь внутренняя плита
-   * повторяет сетку высот с шагом 30 м (ошибка ≤ 0,15 м < зазора слоя дороги), а дальний
+   * повторяет сетку высот с шагом 30 м (ошибка ≤ 0,35 м при зазоре слоя дороги 0,78 м), а дальний
    * план за краем данных остаётся крупным — там важно только, чтобы не было дырки до горизонта.
    */
-  const put = (w, seg, cx, cy, drop) => {
-    const geo = new THREE.PlaneGeometry(w, w, seg, seg);
+  const put = (w, h, sx, sy, cx, cy, drop) => {
+    const geo = new THREE.PlaneGeometry(w, h, sx, sy);
     geo.rotateX(-Math.PI / 2);
     geo.translate(cx, 0, cy);
     const m = new THREE.Mesh(geo, gm);
@@ -673,16 +673,16 @@ function buildGround() {
 
   const far = 40000;
   if (TERR && TERR.ready) {
-    // границы данных высот в мировых координатах
+    // границы данных высот в мировых координатах: плита повторяет их один в один
     const x0 = TERR.origin[0], y0 = TERR.origin[1];
     const x1 = x0 + (TERR.nx - 1) * TERR.step, y1 = y0 + (TERR.ny - 1) * TERR.step;
-    const w = Math.max(x1 - x0, y1 - y0) + 2 * TERR.step;
+    const w = x1 - x0 + 2 * TERR.step, h = y1 - y0 + 2 * TERR.step;
     const cx = (x0 + x1) / 2, cz = -(y0 + y1) / 2;
-    const seg = Math.min(900, Math.round(w / TERR.step));      // шаг ≈ 30 м
-    put(w, seg, cx, cz, 0);                                    // внутренняя плита
-    put(far, 60, 0, 0, -0.35);                                 // дальний план, чуть ниже
+    const sx = Math.max(1, Math.round(w / TERR.step)), sy = Math.max(1, Math.round(h / TERR.step));
+    put(w, h, sx, sy, cx, cz, 0);                 // внутренняя плита, шаг ≈ 30 м
+    put(far, far, 72, 72, 0, 0, -0.35);           // дальний план, чуть ниже
   } else {
-    put(far, 240, 0, 0, 0);
+    put(far, far, 240, 240, 0, 0, 0);
   }
 }
 
@@ -3441,6 +3441,12 @@ function ensureQuadrantsForRoute(route) {
   const need = quadrantsForRoute(route, QUAD_LIST, routeOrigin());
   const missing = [...need].filter(k => !LOADED_QUADS.has(k));
   if (!missing.length) return false;
+  // если после перезагрузки района всё ещё нет (файл не скачался) — второй раз не перезагружаемся
+  try {
+    const tried = sessionStorage.getItem('cm_quad_try') || '';
+    if (tried.split(',').includes(missing.join('|'))) return false;
+    sessionStorage.setItem('cm_quad_try', (tried ? tried + ',' : '') + missing.join('|'));
+  } catch (e) {}
   let set = new Set();
   try { set = new Set((localStorage.getItem(QUAD_KEY) || '').split(',').filter(Boolean)); } catch (e) {}
   for (const k of missing) set.add(k);
@@ -3873,18 +3879,19 @@ function initRouteUI() {
   const list = routesInArea(ROUTES, 1);
   sel.innerHTML = list.map(r =>
     `<option value="${r.id}">${routeLabel(r)}</option>`).join('');
-  sel.value = String((ROUTES.routes[routeIndex()] || {}).id || '');
+  // начальный маршрут: адрес ?route= (номер или id) важнее сохранённого выбора
+  let idx = routeIndex();
+  const qr = QS.get('route');
+  if (qr) {
+    const i = (ROUTES.routes || []).findIndex(r => String(r.id) === qr || String(r.ref) === qr);
+    if (i >= 0) idx = i;
+  }
+  if (idx >= 0) sel.value = String(ROUTES.routes[idx].id);
   sel.addEventListener('change', () => {
     const i = (ROUTES.routes || []).findIndex(r => String(r.id) === sel.value);
     if (i >= 0) setRoute(i);
   });
-  setRoute(routeIndex());
-  // ?route=14 или ?route=<id отношения OSM>
-  const qr = QS.get('route');
-  if (qr) {
-    const i = (ROUTES.routes || []).findIndex(r => String(r.id) === qr || String(r.ref) === qr);
-    if (i >= 0) { sel.value = String(ROUTES.routes[i].id); setRoute(i); }
-  }
+  setRoute(idx);                 // один вызов: иначе автоподгрузка районов может зациклиться
 }
 
 function setRoute(i) {
@@ -4654,8 +4661,10 @@ function buildLamps() {
         const px = ax + ux * acc, py = ay + uy * acc;
         const side = (lampPositions.length % 2) ? 1 : -1;
         const nx = -uy, ny = ux;
-        const lx = px + nx * (w / 2 + 1.1) * side;
-        const ly = py + ny * (w / 2 + 1.1) * side;
+        // фонарь тоже ставим по правилу «за бордюром»: на перекрёстках он не должен стоять на асфальте
+        const pl = polePlacement([px, py], ux, uy, side, w, nearestRoadInfo(px, py), nearestRoadInfo);
+        if (pl.skip) { acc += 46; continue; }
+        const lx = pl.x, ly = pl.y;
         const dx = -nx * side, dy = -ny * side;             // к оси дороги
         lampPositions.push([lx, ly, dx, dy]);
         acc += 46;

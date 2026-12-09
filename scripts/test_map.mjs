@@ -70,7 +70,7 @@ console.log('1. земля и рельеф');
     const y = (k) => Number((scene.match(new RegExp(k + ':\\s*([\\d.]+)')) || [])[1]);
     return y('green') < y('walk') && y('walk') < y('road') && y('road') < y('curb') && y('road') < y('marks');
   })());
-  t('земля из двух плит: внутренняя по данным, дальний план крупно', /put\(w, seg, cx, cz, 0\)/.test(scene));
+  t('земля из двух плит: внутренняя по данным, дальний план крупно', /put\(w, h, sx, sy, cx, cz, 0\)/.test(scene) && /put\(far, far, 72, 72, 0, 0, -0\.35\)/.test(scene));
 }
 
 console.log('2. опоры контактной сети стоят у дороги, а не на асфальте');
