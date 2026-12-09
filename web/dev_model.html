@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Проверка моделей троллейбуса</title>
+<style>
+  body { margin: 0; background: #0f141a; color: #dbe3ec; font: 14px/1.5 system-ui, sans-serif; padding: 18px; }
+  h1 { font-size: 17px; margin: 0 0 10px; }
+  .row { margin: 4px 0; }
+  .ok { color: #7ad19b; } .bad { color: #ff6b60; }
+  select, button { background: #1b2129; color: #dbe3ec; border: 1px solid #2c3644; border-radius: 6px; padding: 5px; font: inherit; }
+  pre { background: #141a21; padding: 10px; border-radius: 8px; overflow: auto; max-height: 60vh; }
+</style>
+</head>
+<body>
+<h1>Модели троллейбуса: разбор GLB без рендера</h1>
+<div class="row"><select id="sel"></select> <button id="go">Разобрать</button></div>
+<div id="out" class="row">…</div>
+<pre id="log"></pre>
+
+<script type="importmap">
+{ "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from './vendor/GLTFLoader.js';
+import { createRig, headingToYaw, steerAngle, bodyBox } from './vehicle.js';
+
+const $ = (id) => document.getElementById(id);
+const log = (s) => { $('log').textContent += s + '\n'; };
+
+async function check(file) {
+  const t0 = performance.now();
+  const gltf = await new Promise((res, rej) => new GLTFLoader().load('./models/' + file, res, undefined, rej));
+  const root = gltf.scene;
+  const box = bodyBox(THREE, root);          // без штанг и лучей фар
+  const size = box.getSize(new THREE.Vector3());
+  const rig = createRig(THREE, root, gltf.animations || []);
+
+  // ориентация: нос в −Z (проверяем по камере водителя — она в передней части)
+  const cab = rig.cameraNode;
+  const cabPos = cab ? cab.getWorldPosition(new THREE.Vector3()) : null;
+  rig.setSteer(1);
+  const steerApplied = rig.steerNodes.map(n => +n.rotation.y.toFixed(3));
+  rig.setSpeed(10); rig.update(0.1);
+  const spin = rig.spinNodes.map(n => +n.rotation.x.toFixed(2));
+
+  const names = [];
+  root.traverse(o => { if (o.name) names.push(o.name); });
+  const report = {
+    file,
+    meshes: names.filter(n => /^(Body|Glass|Interior|Wheels|Doors|Poles)/.test(n)).length,
+    nodes: names.length,
+    animations: (gltf.animations || []).map(a => a.name),
+    size: [size.x, size.y, size.z].map(v => +v.toFixed(2)),
+    noseMinusZ: box.min.z < 0 && box.max.z > 0 && Math.abs(box.min.z) > Math.abs(box.max.z) * 0.8,
+    camera: cabPos ? [+cabPos.x.toFixed(2), +cabPos.y.toFixed(2), +cabPos.z.toFixed(2)] : null,
+    steerApplied, spin,
+    yawEast: +headingToYaw(0).toFixed(3),
+    ms: Math.round(performance.now() - t0),
+  };
+  log(JSON.stringify(report));
+  window.__report = report;
+  window.__modelReady = true;
+  const bad = [];
+  if (!report.animations.includes('Doors_Open')) bad.push('нет клипа дверей');
+  if (!rig.steerNodes.length) bad.push('нет управляемых колёс');
+  if (!cabPos) bad.push('нет камеры водителя');
+  if (steerApplied.some(v => v >= 0)) bad.push('поворот колёс не в ту сторону');
+  if (report.size[2] < 10 || report.size[2] > 20) bad.push('странная длина ' + report.size[2]);
+  $('out').innerHTML = bad.length
+    ? `<span class="bad">✘ ${bad.join(', ')}</span>`
+    : `<span class="ok">✔ ${file}: ${report.nodes} нод, ${report.animations.length} клипов, `
+      + `${report.size.join(' × ')} м, камера водителя на ${report.camera.join(', ')}</span>`;
+}
+
+async function init() {
+  try {
+    const doc = await (await fetch('./models/models.json')).json();
+    $('sel').innerHTML = doc.models.map(m => `<option value="${m.file}">${m.title}</option>`).join('');
+    $('go').onclick = () => { $('log').textContent = ''; check($('sel').value); };
+    // разбираем ВСЕ модели: так одна страница проверяет весь набор
+    const all = [];
+    for (const m of doc.models) {
+      await check(m.file);
+      all.push(window.__report);
+    }
+    window.__all = all;
+    const bad = all.filter(r => !(r.animations.includes('Doors_Open') && r.camera && r.size[2] > 11 && r.size[2] < 18));
+    $('out').innerHTML = bad.length
+      ? `<span class="bad">✘ проблемы: ${bad.map(r => r.file).join(', ')}</span>`
+      : `<span class="ok">✔ все ${all.length} моделей разобраны: клипы, колёса, камера водителя, габариты в норме</span>`;
+  } catch (e) {
+    $('out').innerHTML = `<span class="bad">✘ ${e && e.message ? e.message : e}</span>`;
+    window.__modelReady = true;
+    window.__error = String(e);
+  }
+}
+init();
+</script>
+</body>
+</html>

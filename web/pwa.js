@@ -60,8 +60,13 @@ export function setupPWA() {
       try { on = (localStorage.getItem('cm_quadrants') || '').split(','); } catch (e) {}
       quadFiles = list.filter(q => on.includes(q.key || q.file)).map(q => './' + q.file);
     } catch (e) {}
-    const urls = ['./map.json', './map_north.json', './terrain.json', './quadrants.json', './routes.json', ...quadFiles]
-      .concat(list.map((n) => './tex/' + n));
+    const urls = ['./map.json', './map_north.json', './terrain.json', './quadrants.json', './routes.json',
+      ...quadFiles].concat(list.map((n) => './tex/' + n));
+    // модели троллейбуса (~6 МБ) качаем при прогреве: без них режим вождения беднее
+    try {
+      const mlist = await fetch('./models/models.json').then(r => r.ok ? r.json() : null);
+      if (mlist) urls.push(...mlist.models.map(m => './models/' + m.file));
+    } catch (e) { /* без моделей тоже работает */ }
     let done = 0;
     for (const url of urls) {
       try {

@@ -6,7 +6,7 @@
      подхватывались сразу, как только появился интернет.
    Чтобы сбросить кэш после обновления файлов — поменяйте VERSION. */
 
-const VERSION = 'chelyabinsk-3d-v3';
+const VERSION = 'chelyabinsk-3d-v4';
 const SHELL = [
   './',
   './index.html',
@@ -22,6 +22,10 @@ const SHELL = [
   './terrain.json',
   './quadrants.json',
   './route.js',
+  './vehicle.js',
+  './controls.js',
+  './vendor/GLTFLoader.js',
+  './models/models.json',
   './routes.json',
   './manifest.webmanifest',
   './icons/icon-192.png',

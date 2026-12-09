@@ -15,7 +15,7 @@ export function createDrive(opts = {}) {
     accel: 2.6, brake: 3.2, vmax: 16.5, vrev: -4.5,   // сервисный тормоз троллейбуса ~3 м/с²
     drag: 0.9, steerRate: 0.55,                       // накат + сопротивление
     // корпус: три окружности вдоль оси
-    circles: [-4.2, 0, 4.2], radius: 1.45,
+    circles: [-4.2, 0, 4.2], radius: 1.45,       // корпус по умолчанию: ~11 м × 2,9 м
     maxBox: 220,              // боксы больше этого — мусор, пропускаем
   };
 
@@ -26,6 +26,18 @@ export function createDrive(opts = {}) {
   };
 
   // бокс в координатах карты (x, y) → мир (x, z = -y)
+  /* Подгоняем корпус под выбранную модель: длина/ширина в метрах.
+     Круги расставляем вдоль оси, чтобы сочленённый Икарус-280Т не «резал» столбы на повороте. */
+  D.setBody = function (length, width) {
+    const r = Math.max(1.05, (width || 2.6) / 2);
+    const half = Math.max(0, (length || 12) / 2 - r);
+    const n = Math.max(3, Math.round((2 * half) / 2.6) + 1);
+    D.circles = [];
+    for (let i = 0; i < n; i++) D.circles.push(-half + (2 * half) * (i / (n - 1)));
+    D.radius = r;
+    return { circles: D.circles.slice(), radius: r };
+  };
+
   D.addMapBox = function (x, y, hw, hh) {
     D.addBox(x - hw, -y - hh, x + hw, -y + hh);
   };
@@ -156,12 +168,14 @@ export function createDrive(opts = {}) {
     D.speed = Math.max(D.vrev, Math.min(vmax, D.speed));
     if (Math.abs(D.speed) < 0.05) D.speed = 0;
 
-    // руль: на малой скорости чувствительность ниже
-    const steer = (left ? 1 : 0) - (right ? 1 : 0);
-    if (steer && Math.abs(D.speed) > 0.2) {
+    // руль: аналоговый вход (input.steer, −1…1) или клавиши; на малой скорости чувствительность ниже
+    const analog = (input && typeof input.steer === 'number') ? input.steer : null;
+    const steer = analog !== null ? analog : ((left ? 1 : 0) - (right ? 1 : 0));
+    if (Math.abs(steer) > 0.02 && Math.abs(D.speed) > 0.2) {
       const rate = D.steerRate * Math.min(1, Math.abs(D.speed) / 8);
       D.heading += steer * rate * dt * Math.sign(D.speed);
     }
+    D.steerVis = steer;                     // для наглядного поворота колёс
 
     // перемещение с проверкой коллизий (скольжение по осям, иначе отскок)
     const nx = D.x + Math.cos(D.heading) * D.speed * dt;

@@ -1,0 +1,149 @@
+/* Модели троллейбуса (web/models/*.glb из архива «trolleybus_all_models»).
+ *
+ * Что важно знать про модели (проверено scripts/check_models.py):
+ *   единицы — метры, Y вверх, НОС СМОТРИТ В −Z, двери справа (+X), без отрицательного масштаба;
+ *   надписи на табло не вывернуты (UV проверены по знаку площади граней).
+ *
+ * Здесь — только математика ориентации и «приборы» модели: колёса, руль, штанги,
+ * двери, стопы. Загрузку GLB делает scene3d.js (GLTFLoader), чтобы этот модуль
+ * можно было тестировать в Node без DOM и WebGL.
+ */
+
+/** Курс из физики (0 — на восток, дальше против часовой) → yaw модели с носом в −Z. */
+export function headingToYaw(heading) {
+  // нужный мировой вектор: (cos h, 0, −sin h); у модели нос — локальный −Z
+  return Math.atan2(-Math.cos(heading), Math.sin(heading));
+}
+
+/** Угол поворота колеса вокруг своей оси за кадр (радианы). Знак: вперёд — минус. */
+export function wheelSpinDelta(speed, dt, radius = 0.5) {
+  if (!radius) return 0;
+  return -(speed * dt) / radius;
+}
+
+/** Угол поворота управляемых колёс (радианы) по вводу: uiSteer > 0 — вправо. */
+export function steerAngle(uiSteer, maxDeg = 28) {
+  const v = uiSteer < -1 ? -1 : uiSteer > 1 ? 1 : uiSteer;
+  // правый поворот = отрицательный поворот вокруг Y (нос в −Z)
+  return -v * (maxDeg * Math.PI) / 180;
+}
+
+/** Быстрая проверка: куда смотрит нос модели при данном курсе (для тестов и отладки). */
+export function noseDirection(heading) {
+  return { x: Math.cos(heading), z: -Math.sin(heading) };
+}
+
+/** Габариты корпуса без штанг, дворников и лучей фар (они торчат вверх и назад). */
+export function bodyBox(THREE, root) {
+  const box = new THREE.Box3();
+  const tmp = new THREE.Box3();
+  const skip = /^(Pole_|Beam_|Glow_|Wiper_|Mirror_)/;
+  root.updateMatrixWorld(true);
+  root.traverse((o) => {
+    if (!o.isMesh || !o.geometry) return;
+    let p = o, skipIt = false;
+    while (p) { if (skip.test(p.name || '')) { skipIt = true; break; } p = p.parent; }
+    if (skipIt) return;
+    o.geometry.computeBoundingBox();
+    tmp.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
+    box.union(tmp);
+  });
+  return box;
+}
+
+const CLIPS = {
+  doorsOpen: 'Doors_Open', doorsClose: 'Doors_Close',
+  polesRaise: 'Poles_Raise', polesLower: 'Poles_Lower',
+  brake: 'BrakeLights_On', headlightsOn: 'Headlights_On', headlightsOff: 'Headlights_Off',
+  wipers: 'Wipers_On',
+};
+
+/** «Приборы» загруженной модели: колёса, руль, штанги, двери, стопы. */
+export function createRig(THREE, root, animations = []) {
+  const mixer = new THREE.AnimationMixer(root);
+  const actions = new Map();
+  for (const clip of animations) actions.set(clip.name, mixer.clipAction(clip));
+
+  const find = (n) => root.getObjectByName(n) || null;
+  const steerNodes = ['Wheel_Steer_FL', 'Wheel_Steer_FR', 'Wheel_Steer_RL', 'Wheel_Steer_RR']
+    .map(find).filter(Boolean);
+  const spinNodes = ['Wheel_Spin_FL', 'Wheel_Spin_FR', 'Wheel_Spin_RL', 'Wheel_Spin_RR',
+    'Wheel_Spin_ML', 'Wheel_Spin_MR']
+    .map(find).filter(Boolean);
+  const cameraNode = find('Camera_Driver');
+
+  const beams = [];
+  root.traverse((o) => {
+    if (o.name && /^Beam_/.test(o.name)) { o.visible = false; beams.push(o); }
+    if (o.isMesh) {
+      o.castShadow = true;
+      o.receiveShadow = true;
+      // стекло не должно отбрасывать плотную тень
+      if (/Glass/i.test(o.name || '')) o.castShadow = false;
+    }
+  });
+
+  const play = (name, { loop = false, fade = 0.25, clamp = true } = {}) => {
+    const a = actions.get(name);
+    if (!a) return null;
+    a.reset();
+    a.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, loop ? Infinity : 1);
+    a.clampWhenFinished = clamp;
+    a.fadeIn(fade).play();
+    return a;
+  };
+  const stop = (name, fade = 0.2) => {
+    const a = actions.get(name);
+    if (a) a.fadeOut(fade);
+  };
+
+  const state = { speed: 0, steer: 0, doors: false, onWire: true, brake: false, headlights: false, spin: 0, wipers: false };
+
+  return {
+    root, mixer, cameraNode, steerNodes, spinNodes, state, actions,
+    /** скорость (м/с) и поворот колёс; знаки — как в физике */
+    setSpeed(v) { state.speed = v; },
+    setSteer(uiSteer) {
+      state.steer = steerAngle(uiSteer);
+      for (const n of steerNodes) n.rotation.y = state.steer;
+    },
+    setDoors(open) {
+      if (state.doors === open) return;
+      state.doors = open;
+      play(open ? CLIPS.doorsOpen : CLIPS.doorsClose);
+    },
+    setOnWire(on) {
+      if (state.onWire === on) return;
+      state.onWire = on;
+      play(on ? CLIPS.polesLower : CLIPS.polesRaise);
+    },
+    setBrake(on) {
+      if (state.brake === on) return;
+      state.brake = on;
+      if (on) play(CLIPS.brake, { clamp: true }); else stop(CLIPS.brake);
+    },
+    setHeadlights(on) {
+      if (state.headlights === on) return;
+      state.headlights = on;
+      play(on ? CLIPS.headlightsOn : CLIPS.headlightsOff);
+      for (const b of beams) b.visible = on;
+    },
+    setWipers(on) {
+      if (state.wipers === on) return;
+      state.wipers = on;
+      if (on) play(CLIPS.wipers, { loop: true }); else stop(CLIPS.wipers);
+    },
+    /** крутим колёса и анимации; вызывать каждый кадр */
+    update(dt) {
+      state.spin += wheelSpinDelta(state.speed, dt);
+      for (const n of spinNodes) n.rotation.x = state.spin;
+      mixer.update(dt);
+    },
+  };
+}
+
+/** Метаданные модели из web/models/models.json (или разумные значения по умолчанию). */
+export function modelMeta(modelsDoc, file) {
+  const m = ((modelsDoc && modelsDoc.models) || []).find(x => x.file === file);
+  return m || { file, title: 'Троллейбус', length: 12.2, width: 2.6, height: 3.4, groundOffset: 0, doors: 3 };
+}

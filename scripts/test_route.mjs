@@ -169,8 +169,8 @@ console.log('8. связка с интерфейсом (статическая �
   t('HUD обновляется в кадре вождения', /updateRouteHud\(dt\)/.test(scene));
   t('нитка пересобирается после применения рельефа', /applyTerrain\(\);\s*\n\s*buildRouteLine\(\);/.test(scene));
   t('слой нитки управляется галочкой', /'t-route': \['route'\]/.test(scene));
-  t('газ блокируется без провода',
-    /gas: \(keys\.has\('KeyW'\) \|\| keys\.has\('ArrowUp'\)\) && onWire/.test(scene));
+  const gasLine = scene.split('\n').find(l => l.trim().startsWith('gas:'));
+  t('газ блокируется без провода', !!gasLine && /onWire/.test(gasLine), (gasLine || '').trim().slice(0, 70));
   t('routes.json есть в офлайн-оболочке service worker',
     fs.readFileSync(new URL('../web/sw.js', import.meta.url), 'utf8').includes("'./routes.json'"));
 }

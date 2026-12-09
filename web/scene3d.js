@@ -6,6 +6,9 @@ import { createPrecipitation } from './precip.js';
 import { createAudio } from './audio.js';
 import { loadTerrain, displaceGeometry, applyTerrainToScene } from './terrain.js';
 import { createRouteSession, routesInArea, routeLabel } from './route.js';
+import { GLTFLoader } from './vendor/GLTFLoader.js';
+import { createDrivePad } from './controls.js';
+import { headingToYaw, createRig, modelMeta, bodyBox } from './vehicle.js';
 
 /* ================================================================ база */
 const $ = id => document.getElementById(id);
@@ -2590,18 +2593,25 @@ function startDrive() {
   else DRIVE.reset(sx, -sy, Math.PI / 2);      // курс на восток вдоль улицы
   PHYS.x = DRIVE.x; PHYS.z = DRIVE.z; PHYS.heading = DRIVE.heading; PHYS.speed = 0;
   PHYS.bus.visible = true;
+  if (!PAD) PAD = createDrivePad(document.body);
+  PAD.setVisible(true);
+  PAD.reset();
+  loadPlayerModel();                       // GLB вместо процедурного корпуса (если есть)
   controls.enabled = false;
   if (QS.get('debug')) console.log('вождение: старт', Math.round(PHYS.x), Math.round(PHYS.z), 'коллайдеров', PHYS.count);
   const hud = $('drivehud');
   if (hud) hud.style.display = 'block';
   const btn = $('drive');
   if (btn) btn.classList.add('on');
-  flash('Режим вождения: W/S — газ и тормоз, A/D — руль, Shift — ускорение, Esc — выйти');
+  flash('Педали — газ и тормоз, руль справа · W/S, A/D тоже работают · C — вид из кабины · Esc — выйти');
 }
 
 function stopDrive() {
   AUDIO.setSpeed(0, false);
   PHYS.driving = false;
+  CABIN = false;
+  if (PAD) { PAD.reset(); PAD.setVisible(false); }
+  if (RIG) { RIG.setDoors(false); RIG.setBrake(false); RIG.setOnWire(true); }
   if (PHYS.bus) PHYS.bus.visible = false;
   controls.enabled = true;
   const hud = $('drivehud');
@@ -2632,11 +2642,17 @@ function updateDrive(dt) {
     PHYS.onWire = onWire;
     if (!onWire) { AUDIO.wireAlarm(); if (QS.get('debug')) console.log('сход токоприёмников, до провода', wireD.toFixed(1), 'м'); }
   }
+  if (PAD) PAD.update(dt);
+  const kbLeft = keys.has('KeyA') || keys.has('ArrowLeft');
+  const kbRight = keys.has('KeyD') || keys.has('ArrowRight');
+  // руль: клавиши дают полный ход, накладка — аналоговый (uiSteer > 0 — вправо)
+  const uiSteer = kbLeft ? -1 : kbRight ? 1 : (PAD ? PAD.input.steer : 0);
   const input = {
-    gas: (keys.has('KeyW') || keys.has('ArrowUp')) && onWire,
-    brake: keys.has('KeyS') || keys.has('ArrowDown'),
-    left: keys.has('KeyA') || keys.has('ArrowLeft'),
-    right: keys.has('KeyD') || keys.has('ArrowRight'),
+    gas: ((keys.has('KeyW') || keys.has('ArrowUp') || (PAD && PAD.input.gas)) && onWire),
+    brake: keys.has('KeyS') || keys.has('ArrowDown') || (PAD && PAD.input.brake) ? 1 : 0,
+    left: uiSteer < -0.08,
+    right: uiSteer > 0.08,
+    steer: -uiSteer,                      // в физике положительный steer — влево
     boost: keys.has('ShiftLeft') || keys.has('ShiftRight'),
   };
   const hitsBefore = DRIVE.hits;
@@ -2648,18 +2664,40 @@ function updateDrive(dt) {
 
   const bus = PHYS.bus;
   const groundY = TERR ? TERR.heightWorld(PHYS.x, PHYS.z) : 0;
-  bus.position.set(PHYS.x, Y.road + 0.02 + groundY, PHYS.z);
-  bus.rotation.y = -PHYS.heading + Math.PI / 2;
-  // камера «из-за кабины»
-  const camDist = 19, camH = 8.5;
-  const tx = PHYS.x - Math.cos(PHYS.heading) * camDist;
-  const tz = PHYS.z - Math.sin(PHYS.heading) * camDist;
-  const camGround = TERR ? TERR.heightWorld(tx, tz) : 0;
-  camera.position.lerp(new THREE.Vector3(tx, camH + camGround, tz), Math.min(1, dt * 3.2));
-  const look = new THREE.Vector3(PHYS.x + Math.cos(PHYS.heading) * 7, 2.6 + groundY,
-                                 PHYS.z + Math.sin(PHYS.heading) * 7);
-  camera.lookAt(look);
-  controls.target.set(look.x, 0, look.z);
+  const lift = RIG ? (PHYS.modelLift || 0) : 0;      // у GLB колёса на нуле после подъёма
+  bus.position.set(PHYS.x, Y.road + 0.02 + groundY + lift, PHYS.z);
+  // модель смотрит носом в −Z, процедурный корпус — в +Z: формулы разные, чтобы не «отзеркалить» ход
+  if (RIG) bus.rotation.y = headingToYaw(PHYS.heading);
+  else bus.rotation.y = -PHYS.heading + Math.PI / 2;
+
+  if (RIG) {
+    RIG.setSpeed(PHYS.speed);
+    RIG.setSteer(uiSteer);
+    RIG.setOnWire(onWire);
+    RIG.setBrake(!!input.brake && Math.abs(st.speed) > 0.3);
+    RIG.setDoors(!!(ROUTE_SESSION && ROUTE_SESSION.state.doors > 0));
+    RIG.update(dt);
+  }
+  if (CABIN && RIG && RIG.cameraNode) {
+    // вид из кабины: берём якорь Camera_Driver из модели (нос в −Z, водитель слева)
+    RIG.cameraNode.getWorldPosition(_camPos);
+    RIG.cameraNode.getWorldQuaternion(_camQuat);
+    camera.position.lerp(_camPos, Math.min(1, dt * 9));
+    camera.quaternion.slerp(_camQuat, Math.min(1, dt * 9));
+    controls.target.set(_camPos.x + Math.cos(PHYS.heading) * 6, _camPos.y - 0.3,
+                        _camPos.z - Math.sin(PHYS.heading) * 6);
+  } else {
+    // камера «из-за кабины»
+    const camDist = RIG ? 21 : 19, camH = 8.5;
+    const tx = PHYS.x - Math.cos(PHYS.heading) * camDist;
+    const tz = PHYS.z - Math.sin(PHYS.heading) * camDist;
+    const camGround = TERR ? TERR.heightWorld(tx, tz) : 0;
+    camera.position.lerp(new THREE.Vector3(tx, camH + camGround, tz), Math.min(1, dt * 3.2));
+    const look = new THREE.Vector3(PHYS.x + Math.cos(PHYS.heading) * 7, 2.6 + groundY,
+                                   PHYS.z + Math.sin(PHYS.heading) * 7);
+    camera.lookAt(look);
+    controls.target.set(look.x, 0, look.z);
+  }
 
   const sp = $('drivespeed');
   if (sp) sp.textContent = Math.round(Math.abs(PHYS.speed) * 3.6) + ' км/ч';
@@ -2808,6 +2846,10 @@ const keys = new Set();
 addEventListener('keydown', e => {
   keys.add(e.code);
   if (e.code === 'Escape') { if (PHYS.driving) stopDrive(); cancelRoad(); deselect(); }
+  if (e.code === 'KeyC' && PHYS.driving) {
+    CABIN = !CABIN;
+    flash(CABIN ? 'Вид из кабины — C, чтобы вернуться' : 'Вид снаружи — C, кабина');
+  }
 });
 addEventListener('keyup', e => keys.delete(e.code));
 
@@ -3321,6 +3363,13 @@ let ROUTES = null;                    // web/routes.json: маршруты тр�
 let ROUTE = null;                     // выбранный маршрут
 let ROUTE_SESSION = null;             // сессия: следующая остановка, двери, сход
 let ROUTE_LINE = null;                // линия маршрута на карте
+let MODELS = null;                    // web/models/models.json: список моделей троллейбуса
+let MODEL_FILE = null;                // выбранная модель
+let RIG = null;                       // «приборы» загруженной модели (колёса, руль, штанги, двери)
+let PAD = null;                       // накладка управления: две педали и руль
+let CABIN = false;                    // вид из кабины (нода Camera_Driver)
+const _camPos = new THREE.Vector3();
+const _camQuat = new THREE.Quaternion();
 const PRECIP = createPrecipitation(THREE);
 const AUDIO = createAudio();
 
@@ -3402,6 +3451,79 @@ function attachQuadrant(main, extra) {
   // расширяем габариты, чтобы камера и миникарта знали про новый район
   const ex = main.meta.extent || [7600, 4800];
   main.meta.extent = [Math.max(ex[0], extra.meta.extent[0]), ex[1] + extra.meta.extent[1]];
+}
+
+/* ================================================================ модель троллейбуса
+ * GLB из архива «trolleybus_all_models»: метровые единицы, нос в −Z, двери справа,
+ * надписи на табло не вывернуты (проверка — scripts/check_models.py).
+ * В игре модель заменяет процедурный корпус: колёса крутятся, передние поворачивают,
+ * штанги поднимаются при потере провода, двери открываются на остановке.
+ */
+const MODEL_KEY = 'cm_model';
+
+function initModelUI() {
+  const sel = $('modelsel');
+  if (!sel) return;
+  if (!MODELS || !(MODELS.models || []).length) {
+    sel.innerHTML = '<option>модели не загружены</option>';
+    sel.disabled = true;
+    return;
+  }
+  sel.innerHTML = MODELS.models
+    .map(m => `<option value="${m.file}">${m.title}</option>`).join('');
+  let saved = null;
+  try { saved = localStorage.getItem(MODEL_KEY); } catch (e) {}
+  if (!saved || !MODELS.models.some(m => m.file === saved)) saved = MODELS.models[0].file;
+  sel.value = saved;
+  sel.addEventListener('change', () => {
+    MODEL_FILE = sel.value;
+    try { localStorage.setItem(MODEL_KEY, MODEL_FILE); } catch (e) {}
+    updateModelInfo();
+    if (PHYS.driving) loadPlayerModel(true);
+  });
+  MODEL_FILE = saved;
+  updateModelInfo();
+}
+
+function updateModelInfo() {
+  const el = $('modelinfo');
+  if (!el) return;
+  const m = modelMeta(MODELS, MODEL_FILE);
+  const doors = m.doors ? `${m.doors} двери` : '';
+  el.textContent = m.length
+    ? `${m.length.toFixed(1)} × ${m.width.toFixed(1)} м · ${doors}${m.clips ? ' · ' + m.clips.length + ' анимаций' : ''}`
+    : '—';
+}
+
+/** Грузим выбранную модель и ставим её вместо процедурного корпуса. */
+function loadPlayerModel(force = false) {
+  if (!MODEL_FILE) return;
+  if (RIG && !force) return;
+  const meta = modelMeta(MODELS, MODEL_FILE);
+  DRIVE.setBody(meta.length || 12.2, meta.width || 2.6);
+  const loader = new GLTFLoader();
+  loader.load('./models/' + MODEL_FILE, (gltf) => {
+    const root = gltf.scene;
+    root.name = 'PlayerTrolleybus';
+    const box = bodyBox(THREE, root);              // без штанг и лучей фар
+    const lift = -(box.min.y) + 0.02;             // колёса ровно на асфальте
+    root.position.y = lift;
+    if (PHYS.bus && PHYS.bus !== root) {
+      scene.remove(PHYS.bus);
+      PHYS.bus.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+    }
+    PHYS.bus = root;
+    scene.add(root);
+    PHYS.modelLift = lift;
+    RIG = createRig(THREE, root, gltf.animations || []);
+    RIG.setHeadlights(true);
+    if (QS.get('debug')) {
+      console.log('модель загружена:', MODEL_FILE, '| мешей', gltf.scene.children.length,
+        '| анимаций', (gltf.animations || []).length, '| подъём', lift.toFixed(2), 'м');
+    }
+  }, undefined, (err) => {
+    if (QS.get('debug')) console.warn('модель не загрузилась, остаётся процедурный корпус:', err);
+  });
 }
 
 /* ================================================================ маршруты
@@ -3593,6 +3715,11 @@ async function boot() {
     loadEdits();
     buildRoadIndex();          // индекс дорог: нужен для деревьев, машин, остановок
 
+    try {
+      const mr = await fetch('./models/models.json');
+      if (mr.ok) MODELS = await mr.json();
+    } catch (e) { MODELS = null; }
+    initModelUI();
     initRouteUI();
     // рельеф: без terrain.json карта остаётся плоской
     if (!QS.has('flat')) {
