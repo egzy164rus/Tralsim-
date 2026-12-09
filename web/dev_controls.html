@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Проверка руля и педалей</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0f141a; color: #dbe3ec; font: 14px system-ui, sans-serif; overflow: hidden; }
+  canvas { display: block; }
+  #panel { position: fixed; left: 12px; top: 12px; background: #141a21cc; padding: 10px 12px; border-radius: 10px;
+           border: 1px solid #232c37; max-width: 330px; }
+  #panel b { color: #ffd27d; }
+  #panel button { background: #222b36; color: #dbe3ec; border: 1px solid #2c3644; border-radius: 6px;
+                  padding: 4px 8px; margin: 3px 3px 0 0; font: 12px system-ui; cursor: pointer; }
+  #out { position: fixed; right: 12px; top: 12px; background: #141a21cc; padding: 10px 12px; border-radius: 10px;
+         border: 1px solid #232c37; font: 12px ui-monospace, monospace; white-space: pre; max-width: 42vw; }
+</style>
+<script type="importmap">
+{ "imports": { "three": "./vendor/three.module.js" } }
+</script>
+</head>
+<body>
+<div id="panel">
+  <b>Руль слева, педали справа, 1,5 оборота</b>
+  <div id="btns">
+    <button data-deg="270">влево 270°</button>
+    <button data-deg="540">влево 540°</button>
+    <button data-deg="0">центр</button>
+    <button data-deg="-270">вправо 270°</button>
+    <button data-deg="-540">вправо 540°</button>
+    <button id="cam">вид из кабины</button>
+  </div>
+  <div style="margin-top:6px;color:#8b97a5;font-size:12px">накладка управления показана как в игре: руль слева, газ и тормоз справа</div>
+</div>
+<div id="out">…</div>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from './vendor/GLTFLoader.js';
+import { createRig, bodyBox, headingToYaw } from './vehicle.js';
+import { createDrivePad, steerWheelAngle, MAX_WHEEL_DEG } from './controls.js';
+
+const out = document.getElementById('out');
+const log = (s) => { out.textContent += (out.textContent === '…' ? '' : '\n') + s; };
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(1);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#1b2733');
+scene.add(new THREE.HemisphereLight('#ffffff', '#404040', 2.2));
+const dir = new THREE.DirectionalLight('#ffffff', 2.0);
+dir.position.set(6, 12, 8);
+scene.add(dir);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(60, 60),
+  new THREE.MeshStandardMaterial({ color: '#2b3440' }));
+ground.rotation.x = -Math.PI / 2;
+scene.add(ground);
+
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.05, 500);
+let cabin = false;
+const camOut = new THREE.Vector3(18, 9, 18);
+
+const pad = createDrivePad(document.body);
+pad.setVisible(true);
+
+const models = await (await fetch('./models/models.json')).json();
+const file = (new URLSearchParams(location.search)).get('m') || models.models[0].file;
+const gltf = await new Promise((res, rej) => new GLTFLoader().load('./models/' + file, res, undefined, rej));
+const root = gltf.scene;
+const lift = -bodyBox(THREE, root).min.y + 0.02;
+root.position.y = lift;
+root.rotation.y = headingToYaw(0);              // нос на восток
+scene.add(root);
+const rig = createRig(THREE, root, gltf.animations || []);
+rig.setHeadlights(true);
+
+let deg = 0;
+function setDeg(d) {
+  deg = Math.max(-MAX_WHEEL_DEG, Math.min(MAX_WHEEL_DEG, d));
+  pad.input.steer = deg / MAX_WHEEL_DEG;
+  pad.update(0);                                 // экранный руль
+  rig.setWheelAngle(steerWheelAngle(pad.input.steer));   // руль в салоне тем же углом
+  log(`угол: экран ${steerWheelAngle(pad.input.steer).toFixed(0)}° / салон ${rig.state.wheelDeg.toFixed(0)}°`);
+}
+for (const b of document.querySelectorAll('#btns button[data-deg]')) {
+  b.addEventListener('click', () => setDeg(Number(b.dataset.deg)));
+}
+document.getElementById('cam').addEventListener('click', () => {
+  cabin = !cabin;
+  camera.near = cabin ? 0.05 : 0.05;
+  camera.updateProjectionMatrix();
+  window.__redraw && window.__redraw();
+});
+
+// начальное состояние: полный поворот влево, чтобы руль в салоне был виден
+setDeg(540);
+
+const camNodePos = new THREE.Vector3(), camNodeQuat = new THREE.Quaternion();
+// по умолчанию рисуем 3 кадра и замираем: так снимок в headless-браузере делается быстро
+const LIVE = new URLSearchParams(location.search).has('live');
+let framesLeft = LIVE ? Infinity : 3;
+function draw() {
+  if (cabin && rig.cameraNode) {
+    rig.cameraNode.getWorldPosition(camNodePos);
+    rig.cameraNode.getWorldQuaternion(camNodeQuat);
+    camera.position.copy(camNodePos);
+    camera.quaternion.copy(camNodeQuat);
+  } else {
+    camera.position.copy(camOut);
+    camera.lookAt(root.position.x, 1.6, root.position.z);
+  }
+  rig.update(0.016);
+  renderer.render(scene, camera);
+}
+function frame() {
+  draw();
+  if (--framesLeft > 0) requestAnimationFrame(frame); else window.__still = true;
+}
+frame();
+window.__redraw = () => { framesLeft = 2; frame(); };
+
+const box = bodyBox(THREE, root);
+log(`модель: ${file}`);
+log(`габариты: ${(box.max.x - box.min.x).toFixed(2)} × ${(box.max.z - box.min.z).toFixed(2)} м`);
+log(`руль в салоне: ${rig.steeringWheel ? 'есть' : 'нет'}`);
+log(`ход руля: ±${MAX_WHEEL_DEG}° (${MAX_WHEEL_DEG / 360} оборота)`);
+window.__controls = { ok: !!rig.steeringWheel, deg, padVisible: true };
+window.__controlsReady = true;
+</script>
+</body>
+</html>

@@ -10,8 +10,9 @@
  * то есть поворачивает влево. Поэтому в сцену уходит -uiSteer.
  */
 
-export const MAX_WHEEL_DEG = 150;      // насколько визуально поворачивается руль
-const MAX_DRAG_RAD = 2.4;              // столько нужно провернуть, чтобы получить полный поворот колёс
+export const MAX_WHEEL_DEG = 540;      // 1,5 оборота в каждую сторону (как у настоящего руля)
+export const WHEEL_TURNS = MAX_WHEEL_DEG / 360;          // 1,5
+const MAX_DRAG_RAD = MAX_WHEEL_DEG * Math.PI / 180;     // провернуть на столько — полный поворот колёс
 const RETURN_RATE = 5.5;               // скорость возврата руля в центр, 1/с
 
 /** Угол указателя относительно центра руля: 0 — вверх, положительный — по часовой. */
@@ -43,24 +44,24 @@ export function steerWheelAngle(uiSteer) {
 
 const CSS = `
 .drivepad{position:fixed;inset:auto 0 0 0;height:0;pointer-events:none;z-index:40}
-.drivepad .pedals{position:fixed;left:18px;bottom:18px;display:flex;gap:14px;pointer-events:auto}
-.drivepad .pedal{width:88px;height:96px;border-radius:16px;border:1px solid #2c3644;background:linear-gradient(#232c37,#161d25);
-  color:#cfd8e3;font:600 13px/1.1 system-ui,sans-serif;letter-spacing:.06em;display:flex;align-items:flex-end;
-  justify-content:center;padding-bottom:10px;user-select:none;touch-action:none;box-shadow:0 6px 18px rgba(0,0,0,.45)}
+.drivepad .pedals{position:fixed;right:16px;bottom:16px;display:flex;gap:12px;pointer-events:auto}
+.drivepad .pedal{width:72px;height:80px;border-radius:14px;border:1px solid #2c3644;background:linear-gradient(#232c37,#161d25);
+  color:#cfd8e3;font:600 12px/1.1 system-ui,sans-serif;letter-spacing:.06em;display:flex;align-items:flex-end;
+  justify-content:center;padding-bottom:8px;user-select:none;touch-action:none;box-shadow:0 6px 18px rgba(0,0,0,.45)}
 .drivepad .pedal span{opacity:.85}
 .drivepad .pedal.brake{background:linear-gradient(#4a2323,#2a1414);border-color:#5c2b2b}
 .drivepad .pedal.gas{background:linear-gradient(#1f3a2b,#12211a);border-color:#2c5340}
 .drivepad .pedal.pressed{transform:translateY(3px);box-shadow:0 2px 8px rgba(0,0,0,.6) inset}
 .drivepad .pedal.gas.pressed{background:linear-gradient(#2a5c40,#16321f)}
 .drivepad .pedal.brake.pressed{background:linear-gradient(#6d3131,#3a1a1a)}
-.drivepad .wheelbox{position:fixed;right:22px;bottom:16px;width:168px;height:168px;pointer-events:auto;
-  touch-action:none;filter:drop-shadow(0 8px 22px rgba(0,0,0,.5))}
+.drivepad .wheelbox{position:fixed;left:16px;bottom:14px;width:126px;height:126px;pointer-events:auto;
+  touch-action:none;filter:drop-shadow(0 6px 16px rgba(0,0,0,.5))}
 .drivepad svg{width:100%;height:100%;display:block}
-.drivepad .hint{position:fixed;left:50%;bottom:6px;transform:translateX(-50%);color:#8b97a5;
+.drivepad .hint{position:fixed;left:50%;bottom:6px;max-width:60vw;overflow:hidden;text-overflow:ellipsis;transform:translateX(-50%);color:#8b97a5;
   font:12px/1.2 system-ui,sans-serif;pointer-events:none;white-space:nowrap}
 @media (max-width:720px){
-  .drivepad .pedal{width:74px;height:84px}
-  .drivepad .wheelbox{width:132px;height:132px}
+  .drivepad .pedal{width:62px;height:70px;font-size:11px}
+  .drivepad .wheelbox{width:104px;height:104px}
 }
 `;
 

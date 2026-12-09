@@ -6,7 +6,7 @@
      подхватывались сразу, как только появился интернет.
    Чтобы сбросить кэш после обновления файлов — поменяйте VERSION. */
 
-const VERSION = 'chelyabinsk-3d-v5';
+const VERSION = 'chelyabinsk-3d-v6';
 const SHELL = [
   './',
   './index.html',
@@ -19,12 +19,13 @@ const SHELL = [
   './audio.js',
   './pwa.js',
   './terrain.js',
-  './terrain.json',
   './quadrants.json',
   './route.js',
   './vehicle.js',
   './career.js',
   './ai_trolley.js',
+  './poles.js',
+  './quadrants.js',
   './announcer.js',
   './controls.js',
   './vendor/GLTFLoader.js',
@@ -36,8 +37,8 @@ const SHELL = [
   './vendor/three.module.js',
   './vendor/OrbitControls.js',
   './vendor/BufferGeometryUtils.js',
-  // данные карты (~8,5 МБ) специально НЕ предзагружаем: они попадут в кэш
-  // при первом обращении приложения, иначе установка SW слишком долгая
+  // данные карты и рельеф (~8,5 МБ и ~5,5 МБ) специально НЕ предзагружаем: они попадут
+  // в кэш при первом обращении, иначе установка SW слишком долгая
 ];
 
 self.addEventListener('install', (e) => {

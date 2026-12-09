@@ -79,15 +79,23 @@ def map_projection():
         return b
 
     x0, y0, x1, y1 = bounds(main)
+    # все районы карты (north + quadrants.json): маршруты уходят далеко за базовый район
+    files = ["web/map_north.json"]
     try:
-        extra = json.load(open("web/map_north.json"))
+        for q in json.load(open("web/quadrants.json")):
+            files.append("web/" + q["file"])
+    except FileNotFoundError:
+        pass
+    for f in files:
+        try:
+            extra = json.load(open(f))
+        except FileNotFoundError:
+            continue
         dx = (extra["meta"]["origin"][1] - lon0) * kx
         dy = (extra["meta"]["origin"][0] - lat0) * ky
         ex0, ey0, ex1, ey1 = bounds(extra)
         x0 = min(x0, ex0 + dx); x1 = max(x1, ex1 + dx)
         y0 = min(y0, ey0 + dy); y1 = max(y1, ey1 + dy)
-    except FileNotFoundError:
-        pass
     return (lat0, lon0, kx, ky, x0 - 120, y0 - 120, x1 + 120, y1 + 120)
 
 

@@ -30,7 +30,10 @@ t('origin в метрах карты', Math.abs(doc.origin[0]) > 1000 && Math.ab
 console.log('2. диапазон высот');
 t('все значения — конечные числа', doc.data.every(v => Number.isFinite(v)));
 t('minH/maxH совпадают с данными',
-  Math.abs(doc.minH - Math.min(...doc.data)) < 0.2 && Math.abs(doc.maxH - Math.max(...doc.data)) < 0.2,
+  (() => { let mn = Infinity, mx = -Infinity;
+    for (const v of doc.data) { if (v < mn) mn = v; if (v > mx) mx = v; }
+    return Math.abs(doc.minH - mn) < 0.2 && Math.abs(doc.maxH - mx) < 0.2; })(),
+    '',
   `${doc.minH}…${doc.maxH} м`);
 t('перепад 30…120 м (Челябинск: бор + пойма Миасса)', doc.maxH - doc.minH > 30 && doc.maxH - doc.minH < 120,
   (doc.maxH - doc.minH).toFixed(0) + ' м');

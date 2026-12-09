@@ -140,7 +140,21 @@ console.log('6. накладка управления (педали и руль)
   t('педаль: нажата — 1, отпущена — 0', pedalValue(true) === 1 && pedalValue(false) === 0);
   t('руль вправо крутится по часовой (положительный угол)', steerWheelAngle(1) === MAX_WHEEL_DEG);
   t('руль влево — против часовой', steerWheelAngle(-1) === -MAX_WHEEL_DEG);
-  t('полный поворот руля 150°', MAX_WHEEL_DEG === 150);
+  t('полный поворот руля 1,5 оборота (540°)', MAX_WHEEL_DEG === 540);
+  t('руль на экране и в салоне — один угол', (() => {
+    const a = steerWheelAngle(1), b = steerWheelAngle(-1);
+    return Math.abs(a - 540) < 1e-6 && Math.abs(b + 540) < 1e-6 && steerWheelAngle(0) === 0;
+  })());
+  t('перетаскивание на 1,5 оборота даёт полный поворот колёс',
+    Math.abs(540 * Math.PI / 180 - 3 * Math.PI) < 1e-6);
+  t('руль меньше экрана: 126 px на настольном, 104 на мобильном', (() => {
+    const src = fs.readFileSync(new URL('../web/controls.js', import.meta.url).pathname, 'utf8');
+    return /\.wheelbox\{[^}]*width:126px/.test(src) && /max-width:720px[\s\S]*?wheelbox\{width:104px/.test(src);
+  })());
+  t('руль слева, педали справа', (() => {
+    const src = fs.readFileSync(new URL('../web/controls.js', import.meta.url).pathname, 'utf8');
+    return /\.pedals\{[^}]*right:16px/.test(src) && /\.wheelbox\{[^}]*left:16px/.test(src);
+  })());
 }
 
 console.log('7. связка со сценой');

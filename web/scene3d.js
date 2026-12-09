@@ -7,11 +7,13 @@ import { createAudio } from './audio.js';
 import { loadTerrain, displaceGeometry, applyTerrainToScene } from './terrain.js';
 import { createRouteSession, routesInArea, routeLabel } from './route.js';
 import { GLTFLoader } from './vendor/GLTFLoader.js';
-import { createDrivePad } from './controls.js';
+import { createDrivePad, steerWheelAngle } from './controls.js';
 import { headingToYaw, createRig, modelMeta, bodyBox } from './vehicle.js';
 import { loadCareer, saveCareer, createTrip, applyResult, careerLine, rankFor, isModelUnlocked, MODEL_UNLOCKS } from './career.js';
 import { createSpeech, createAnnouncer } from './announcer.js';
 import { createAiTrolley } from './ai_trolley.js';
+import { quadrantsForRoute, coveredPart, routeBBox } from './quadrants.js';
+import { polePlacement } from './poles.js';
 
 /* ================================================================ база */
 const $ = id => document.getElementById(id);
@@ -259,8 +261,8 @@ const M = {
 };
 
 /* ================================================================ геометрия */
-const Y = { landuse: 0.10, green: 0.22, water: 0.34, walk: 0.44, road: 0.54, curb: 0.62,
-            marks: 0.60, base: 0.62 };
+const Y = { landuse: 0.12, green: 0.30, water: 0.46, walk: 0.62, road: 0.78, curb: 0.86,
+            marks: 0.82, base: 0.86 };
 /* порядок наложения плоских слоёв — polygonOffset, чтобы не мерцало */
 const OFF = { landuse: -1, green: -2, water: -3, walk: -4, road: -5, marks: -7, curb: -6 };
 
@@ -637,10 +639,6 @@ function addFlat(g, items, y, mat, holes = true) {
 
 function buildGround() {
   const g = group('ground');
-  // сетка, а не 2 треугольника: иначе рельеф на дальнем плане выглядел бы
-  // одной наклонной плоскостью (высоты SRTM шагом ~125 м)
-  const geo = new THREE.PlaneGeometry(30000, 30000, 240, 240);
-  geo.rotateX(-Math.PI / 2);
   let gt = null;
   if (TEX.grass) {
     gt = TEX.grass.clone();
@@ -655,10 +653,37 @@ function buildGround() {
   gm.userData.tex = 'grass';
   gm.userData.groundBase = gt;
   flatMats.push(gm);
-  const m = new THREE.Mesh(geo, gm);
-  m.receiveShadow = true;
-  m.position.y = 0;
-  g.add(m);
+
+  /* Земля строится двумя плитами.
+   * Раньше была одна на 30 км с шагом 125 м: на склонах её треугольники уходили выше
+   * дорог на 1–7 м и «трава прорастала» прямо на асфальте. Теперь внутренняя плита
+   * повторяет сетку высот с шагом 30 м (ошибка ≤ 0,15 м < зазора слоя дороги), а дальний
+   * план за краем данных остаётся крупным — там важно только, чтобы не было дырки до горизонта.
+   */
+  const put = (w, seg, cx, cy, drop) => {
+    const geo = new THREE.PlaneGeometry(w, w, seg, seg);
+    geo.rotateX(-Math.PI / 2);
+    geo.translate(cx, 0, cy);
+    const m = new THREE.Mesh(geo, gm);
+    m.position.y = drop;
+    m.receiveShadow = true;
+    g.add(m);
+    return m;
+  };
+
+  const far = 40000;
+  if (TERR && TERR.ready) {
+    // границы данных высот в мировых координатах
+    const x0 = TERR.origin[0], y0 = TERR.origin[1];
+    const x1 = x0 + (TERR.nx - 1) * TERR.step, y1 = y0 + (TERR.ny - 1) * TERR.step;
+    const w = Math.max(x1 - x0, y1 - y0) + 2 * TERR.step;
+    const cx = (x0 + x1) / 2, cz = -(y0 + y1) / 2;
+    const seg = Math.min(900, Math.round(w / TERR.step));      // шаг ≈ 30 м
+    put(w, seg, cx, cz, 0);                                    // внутренняя плита
+    put(far, 60, 0, 0, -0.35);                                 // дальний план, чуть ниже
+  } else {
+    put(far, 240, 0, 0, 0);
+  }
 }
 
 function buildAreas() {
@@ -2322,14 +2347,20 @@ function buildWires() {
     stepAlong(c.p, 32, (p, ux, uy, len) => {
       const nx = -uy, ny = ux;
       const sides = c.both ? [1, -1] : [(polePts.length % 2) ? 1 : -1];
-      for (const s of sides) {
-        const px = p[0] + nx * (c.w / 2 + 0.7) * s;
-        const py = p[1] + ny * (c.w / 2 + 0.7) * s;
-        (c.w >= 13.5 ? polePtsWide : polePts).push([px, py]);
-        wirePoles.push([px, py, ux, uy, s, c.w]);
+      /* Опору ставим не по «ширине нитки провода» из OSM (она часто больше реальной
+       * проезжей части и столбы оказывались на асфальте), а по настоящей дороге:
+       * находим ближайшую дорогу и отступаем от её оси на половину ширины + 1,2 м. */
+      const road = nearestRoadInfo(p[0], p[1]);
+      for (const side of sides) {
+        // опора ставится сбоку от дороги: отходим от оси, пока не окажемся за бордюром
+        const pl = polePlacement(p, ux, uy, side, c.w, road, nearestRoadInfo);
+        if (pl.skip) continue;                     // на перекрёстке ставить некуда — пропускаем
+        const px = pl.x, py = pl.y;
+        (pl.wide ? polePtsWide : polePts).push([px, py]);
+        wirePoles.push([px, py, ux, uy, side, pl.w]);
         wireSeg.push(px, H + 2.2, -py, px, H, -py);
-        wireSeg.push(px, H, -py, p[0] + nx * 0.75, H, -(p[1] + ny * 0.75));
-        wireSeg.push(px, H, -py, p[0] - nx * 0.75, H, -(p[1] - ny * 0.75));
+        wireSeg.push(px, H, -py, p[0] + nx * 0.75 * side, H, -(p[1] + ny * 0.75 * side));
+        wireSeg.push(px, H, -py, p[0] - nx * 0.75 * side, H, -(p[1] - ny * 0.75 * side));
       }
     });
   }
@@ -2575,6 +2606,8 @@ function buildColliders() {
 function busBlocked(x, z, heading) { return DRIVE.blocked(x, z, heading); }
 
 function startDrive() {
+  // если выбранный маршрут уходит в район, которого нет на карте, — догружаем и перезапускаемся
+  if (ROUTE && ensureQuadrantsForRoute(ROUTE)) return;
   if (!PHYS.count) buildColliders();
   PHYS.driving = true;
   if (!PHYS.bus) {
@@ -2606,7 +2639,7 @@ function startDrive() {
   if (hud) hud.style.display = 'block';
   const btn = $('drive');
   if (btn) btn.classList.add('on');
-  flash('Педали — газ и тормоз, руль справа · W/S, A/D тоже работают · C — кабина · L — свет · P — дворники · Esc — выйти');
+  flash('Руль слева (1,5 оборота), газ и тормоз справа · W/S, A/D тоже работают · C — кабина · L — свет · P — дворники · Esc — выйти');
   if (ROUTE) startShift();
 }
 
@@ -2681,6 +2714,8 @@ function updateDrive(dt) {
   if (RIG) {
     RIG.setSpeed(PHYS.speed);
     RIG.setSteer(uiSteer);
+    // руль в салоне крутится на тот же угол, что и руль на экране (1,5 оборота в каждую сторону)
+    if (RIG.setWheelAngle) RIG.setWheelAngle(steerWheelAngle(uiSteer));
     RIG.setOnWire(onWire);
     RIG.setBrake(!!input.brake && Math.abs(st.speed) > 0.3);
     RIG.setDoors(!!(ROUTE_SESSION && ROUTE_SESSION.state.doors > 0));
@@ -2688,6 +2723,8 @@ function updateDrive(dt) {
   }
   if (CABIN && RIG && RIG.cameraNode) {
     // вид из кабины: берём якорь Camera_Driver из модели (нос в −Z, водитель слева)
+    // ближняя плоскость отсечения уменьшается, иначе салон и руль (они ближе 3 м) не видны
+    if (camera.near !== 0.08) { camera.near = 0.08; camera.updateProjectionMatrix(); }
     RIG.cameraNode.getWorldPosition(_camPos);
     RIG.cameraNode.getWorldQuaternion(_camQuat);
     camera.position.lerp(_camPos, Math.min(1, dt * 9));
@@ -2696,6 +2733,7 @@ function updateDrive(dt) {
                         _camPos.z - Math.sin(PHYS.heading) * 6);
   } else {
     // камера «из-за кабины»
+    if (camera.near !== 3.0) { camera.near = 3.0; camera.updateProjectionMatrix(); }
     const camDist = RIG ? 21 : 19, camH = 8.5;
     const tx = PHYS.x - Math.cos(PHYS.heading) * camDist;
     const tz = PHYS.z - Math.sin(PHYS.heading) * camDist;
@@ -3350,6 +3388,8 @@ function updateSun() {
 }
 
 const QUADRANTS = [];
+const LOADED_QUADS = new Set();       // ключи подключённых файлов районов
+const AUTO_QUADS = [];                // подключённые автоматически (ради маршрута)
 const QUAD_LIST = [];
 const QUAD_KEY = 'cm_quadrants';
 function quadrantEnabled(key) {
@@ -3364,6 +3404,53 @@ function setQuadrant(key, on) {
   try { localStorage.setItem(QUAD_KEY, [...set].join(',')); } catch (e) {}
   location.reload();
 }
+/** Маршрут, который сейчас «в игре»: из адреса, из сохранённого выбора или первый доступный. */
+function pendingRoute() {
+  if (!ROUTES || !(ROUTES.routes || []).length) return null;
+  const qr = QS.get('route');
+  if (qr) {
+    const r = ROUTES.routes.find(x => String(x.id) === qr || String(x.ref) === qr);
+    if (r) return r;
+  }
+  let saved = null;
+  try { saved = localStorage.getItem(ROUTE_KEY); } catch (e) {}
+  if (saved) {
+    const r = ROUTES.routes.find(x => String(x.id) === saved);
+    if (r) return r;
+  }
+  // районы под маршрут грузим, только если собираемся ехать: иначе карта открывается быстрее
+  return (QS.has('drive') || resumeDrive()) ? (ROUTES.routes[0] || null) : null;
+}
+
+/** Нужно ли после перезагрузки сразу сесть за руль (районы догружали под рейс). */
+function resumeDrive() {
+  try { return localStorage.getItem('cm_resume_drive') === '1'; } catch (e) { return false; }
+}
+function setResumeDrive(on) {
+  try { if (on) localStorage.setItem('cm_resume_drive', '1'); else localStorage.removeItem('cm_resume_drive'); } catch (e) {}
+}
+
+/** Общая точка отсчёта координат маршрутов (meta.origin у routes.json и map.json совпадают). */
+function routeOrigin() {
+  return (ROUTES && ROUTES.meta && ROUTES.meta.origin) || (mapData && mapData.meta && mapData.meta.origin) || [55.195003, 61.350906];
+}
+
+/** Подключает недостающие районы под маршрут и перезагружает страницу один раз. */
+function ensureQuadrantsForRoute(route) {
+  if (!route || !QUAD_LIST.length) return false;
+  const need = quadrantsForRoute(route, QUAD_LIST, routeOrigin());
+  const missing = [...need].filter(k => !LOADED_QUADS.has(k));
+  if (!missing.length) return false;
+  let set = new Set();
+  try { set = new Set((localStorage.getItem(QUAD_KEY) || '').split(',').filter(Boolean)); } catch (e) {}
+  for (const k of missing) set.add(k);
+  try { localStorage.setItem(QUAD_KEY, [...set].join(',')); } catch (e) {}
+  try { localStorage.setItem('cm_quad_auto', '1'); } catch (e) {}
+  if (PHYS.driving) setResumeDrive(true);     // после перезагрузки сразу вернёмся за руль
+  location.reload();
+  return true;
+}
+
 function initQuadrantUI() {
   const box = $('quadbox');
   if (!box) return;
@@ -3377,10 +3464,16 @@ function initQuadrantUI() {
     const lab = document.createElement('label');
     const cb = document.createElement('input');
     cb.type = 'checkbox';
-    cb.checked = quadrantEnabled(key);
+    cb.checked = quadrantEnabled(key) || LOADED_QUADS.has(key);
     cb.addEventListener('change', () => setQuadrant(key, cb.checked));
     lab.appendChild(cb);
     lab.appendChild(document.createTextNode(' ' + (q.title || q.file)));
+    if (AUTO_QUADS.includes(key)) {
+      const sm0 = document.createElement('span');
+      sm0.className = 'k';
+      sm0.textContent = ' · нужен маршруту';
+      lab.appendChild(sm0);
+    }
     if (q.size) {
       const sm = document.createElement('span');
       sm.className = 'k';
@@ -3490,7 +3583,7 @@ function attachQuadrant(main, extra) {
   }
   // расширяем габариты, чтобы камера и миникарта знали про новый район
   const ex = main.meta.extent || [7600, 4800];
-  main.meta.extent = [Math.max(ex[0], extra.meta.extent[0]), ex[1] + extra.meta.extent[1]];
+  main.meta.extent = [Math.max(ex[0], extra.meta.extent[0]), Math.max(ex[1], extra.meta.extent[1])];
 }
 
 /* ================================================================ ИИ-троллейбусы
@@ -3803,6 +3896,8 @@ function setRoute(i) {
   if ($('routeinfo')) {
     $('routeinfo').textContent = `${ROUTE.length / 1000 < 10 ? (ROUTE.length / 1000).toFixed(1) : Math.round(ROUTE.length / 1000)} км · ${ROUTE.stops.length} остановок`;
   }
+  // под маршрутом нет дорог — грузим район (только когда едем; просмотр карты остаётся быстрым)
+  if ((PHYS.driving || QS.has('drive') || resumeDrive()) && ensureQuadrantsForRoute(ROUTE)) return;
   if (PHYS.driving) { startRouteFromHere(); spawnAiTrolleys(); }
 }
 
@@ -3836,12 +3931,20 @@ function buildRouteLine() {
 /** Ставим троллейбус на выбранный маршрут (по кнопке вождения или смене маршрута). */
 function startRouteFromHere() {
   if (!ROUTE_SESSION) return;
-  const p = ROUTE.path[0], q = ROUTE.path[Math.min(1, ROUTE.path.length - 1)];
+  /* Ставим машину на первую точку нитки, под которой действительно есть дорога:
+   * раньше при неполных данных троллейбус оказывался в поле. */
+  let i0 = 0;
+  for (let i = 0; i < ROUTE.path.length - 1; i++) {
+    const rd = nearestRoadInfo(ROUTE.path[i][0], ROUTE.path[i][1]);
+    if (rd && rd.d <= rd.w / 2 + 3.0) { i0 = i; break; }
+  }
+  const p = ROUTE.path[i0], q = ROUTE.path[Math.min(i0 + 1, ROUTE.path.length - 1)];
   const heading = Math.atan2(-(q[1] - p[1]), q[0] - p[0]);
   DRIVE.reset(p[0], -p[1], heading);
   PHYS.x = DRIVE.x; PHYS.z = DRIVE.z; PHYS.heading = DRIVE.heading; PHYS.speed = 0;
   ROUTE_SESSION = createRouteSession(ROUTE);
   ROUTE_SESSION.snap(p[0], p[1]);
+  if (QS.get('debug')) console.log('старт маршрута с точки', i0, 'из', ROUTE.path.length);
 }
 
 /** HUD и события маршрута — вызывается каждый кадр из updateDrive. */
@@ -3914,27 +4017,33 @@ async function boot() {
       const nres = await fetch('./map_north.json');
       if (nres.ok) attachQuadrant(mapData, await nres.json());
     } catch (e) { /* северного квадранта может не быть */ }
+    // маршруты троллейбуса из OSM: нужны раньше районов — по ним решаем, что подключать
+    try {
+      const rr = await fetch('./routes.json');
+      if (rr.ok) ROUTES = await rr.json();
+    } catch (e) { ROUTES = null; }
     try {
       const qd = await fetch('./quadrants.json').then(r => r.ok ? r.json() : []);
       QUAD_LIST.push(...qd);
+      // районы, по которым проходит маршрут (в игре, из адреса или сохранённый),
+      // подключаются сами: иначе троллейбус оказывался в чистом поле
+      const need = quadrantsForRoute(pendingRoute(), QUAD_LIST, routeOrigin());
       for (const q of qd) {
-        if (!quadrantEnabled(q.key || q.file)) continue;
+        const key = q.key || q.file;
+        const auto = need.has(key);
+        if (!auto && !quadrantEnabled(key)) continue;
         try {
           const r = await fetch('./' + q.file);
           if (!r.ok) continue;
           attachQuadrant(mapData, await r.json());
           QUADRANTS.push(q.title || q.file);
-          if (QS.get('debug')) console.log('квадрант подгружен:', q.title || q.file);
+          LOADED_QUADS.add(key);
+          if (auto) AUTO_QUADS.push(key);
+          if (QS.get('debug')) console.log('район подгружен:', q.title || q.file, auto ? '(нужен маршруту)' : '');
         } catch (e) { /* файла нет — карта просто меньше */ }
       }
     } catch (e) { /* списка квадрантов может не быть */ }
     initQuadrantUI();          // галочки районов доступны сразу, не ждём сборки сцены
-
-    // маршруты троллейбуса из OSM (без файла интерфейс просто скрыт)
-    try {
-      const rr = await fetch('./routes.json');
-      if (rr.ok) ROUTES = await rr.json();
-    } catch (e) { ROUTES = null; }
     meta = mapData.meta;
 
     $('title').textContent = meta.title || 'Карта';
@@ -4017,7 +4126,11 @@ async function boot() {
         if (G[nm]) G[nm].visible = false;
       }
     }
-    if (qp.get('drive')) setTimeout(() => startDrive(), 400);
+    // ?drive=1 или возврат после догрузки районов — сразу за руль
+    if (qp.get('drive') || resumeDrive()) {
+      setResumeDrive(false);
+      setTimeout(() => startDrive(), 400);
+    }
     buildUserPoles();
     buildUserWires();
     applyTerrain();
@@ -4507,6 +4620,11 @@ window.__sun = sun;
 window.__renderer = renderer;
 window.__state = state;
 window.__THREE = THREE;
+/* отладочный доступ: камера, слои, данные (используется scripts/probe.py и самопроверкой) */
+window.__camera = camera;
+window.__controls = controls;
+window.__groups = G;
+window.__mapData = () => mapData;
 boot();
 
 /* ================================================================ фонари */

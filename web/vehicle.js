@@ -51,6 +51,50 @@ export function bodyBox(THREE, root) {
   return box;
 }
 
+/** Руль в салоне: в GLB руль — часть слитого меша `Interior`, повернуть его нельзя.
+ *  Поэтому в кабину ставится процедурный руль в точке `Camera_Driver` и крутится на тот же
+ *  угол, что и руль на экране (1,5 оборота в каждую сторону). */
+export function attachSteeringWheel(THREE, root, cameraNode, opts = {}) {
+  if (!cameraNode) return null;
+  const radius = opts.radius ?? 0.22;
+  const g = new THREE.Group();
+  g.name = 'SteeringWheel';
+  const mat = new THREE.MeshStandardMaterial({ color: '#1c2026', roughness: 0.85, metalness: 0.15 });
+  const hubMat = new THREE.MeshStandardMaterial({ color: '#2a3138', roughness: 0.6, metalness: 0.35 });
+
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(radius, radius * 0.09, 10, 28), mat);
+  g.add(rim);
+  const spoke = (len, rot) => {
+    const b = new THREE.Mesh(new THREE.BoxGeometry(len, radius * 0.16, radius * 0.10), mat);
+    b.position.x = len / 2 - radius * 0.06;
+    const holder = new THREE.Group();
+    holder.rotation.z = rot;
+    holder.add(b);
+    return holder;
+  };
+  g.add(spoke(radius, Math.PI));            // левая спица
+  g.add(spoke(radius, 0));                  // правая
+  g.add(spoke(radius * 0.95, -Math.PI / 2));// нижняя
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.22, radius * 0.22, radius * 0.18, 14), hubMat);
+  hub.rotation.x = Math.PI / 2;
+  g.add(hub);
+  const mark = new THREE.Mesh(new THREE.BoxGeometry(radius * 0.09, radius * 0.3, radius * 0.06),
+    new THREE.MeshStandardMaterial({ color: '#c9d3de', roughness: 0.5 }));
+  mark.position.y = -radius * 0.72;
+  g.add(mark);                              // метка «верх» — видно, насколько повёрнут руль
+
+  // позиция камеры водителя в локальных координатах корпуса
+  root.updateMatrixWorld(true);
+  const camPos = new THREE.Vector3();
+  cameraNode.getWorldPosition(camPos);
+  const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  camPos.applyMatrix4(inv);
+  g.position.set(camPos.x, camPos.y - (opts.down ?? 0.38), camPos.z - (opts.forward ?? 0.70));
+  g.rotation.x = opts.tilt ?? -0.28;        // наклон рулевой колонки
+  root.add(g);
+  return g;
+}
+
 const CLIPS = {
   doorsOpen: 'Doors_Open', doorsClose: 'Doors_Close',
   polesRaise: 'Poles_Raise', polesLower: 'Poles_Lower',
@@ -71,6 +115,7 @@ export function createRig(THREE, root, animations = []) {
     'Wheel_Spin_ML', 'Wheel_Spin_MR']
     .map(find).filter(Boolean);
   const cameraNode = find('Camera_Driver');
+  const steeringWheel = attachSteeringWheel(THREE, root, cameraNode);
 
   const beams = [];
   root.traverse((o) => {
@@ -97,15 +142,21 @@ export function createRig(THREE, root, animations = []) {
     if (a) a.fadeOut(fade);
   };
 
-  const state = { speed: 0, steer: 0, doors: false, onWire: true, brake: false, headlights: false, spin: 0, wipers: false };
+  const state = { speed: 0, steer: 0, wheelDeg: 0, doors: false, onWire: true, brake: false,
+                  headlights: false, spin: 0, wipers: false };
 
   return {
-    root, mixer, cameraNode, steerNodes, spinNodes, state, actions,
+    root, mixer, cameraNode, steerNodes, spinNodes, steeringWheel, state, actions,
     /** скорость (м/с) и поворот колёс; знаки — как в физике */
     setSpeed(v) { state.speed = v; },
     setSteer(uiSteer) {
       state.steer = steerAngle(uiSteer);
       for (const n of steerNodes) n.rotation.y = state.steer;
+    },
+    /** Угол руля в градусах — тот же, что у накладки на экране (положительный — вправо). */
+    setWheelAngle(deg) {
+      state.wheelDeg = deg;
+      if (steeringWheel) steeringWheel.rotation.z = -deg * Math.PI / 180;
     },
     setDoors(open) {
       if (state.doors === open) return;
