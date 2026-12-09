@@ -9,6 +9,9 @@ import { createRouteSession, routesInArea, routeLabel } from './route.js';
 import { GLTFLoader } from './vendor/GLTFLoader.js';
 import { createDrivePad } from './controls.js';
 import { headingToYaw, createRig, modelMeta, bodyBox } from './vehicle.js';
+import { loadCareer, saveCareer, createTrip, applyResult, careerLine, rankFor, isModelUnlocked, MODEL_UNLOCKS } from './career.js';
+import { createSpeech, createAnnouncer } from './announcer.js';
+import { createAiTrolley } from './ai_trolley.js';
 
 /* ================================================================ база */
 const $ = id => document.getElementById(id);
@@ -2603,12 +2606,17 @@ function startDrive() {
   if (hud) hud.style.display = 'block';
   const btn = $('drive');
   if (btn) btn.classList.add('on');
-  flash('Педали — газ и тормоз, руль справа · W/S, A/D тоже работают · C — вид из кабины · Esc — выйти');
+  flash('Педали — газ и тормоз, руль справа · W/S, A/D тоже работают · C — кабина · L — свет · P — дворники · Esc — выйти');
+  if (ROUTE) startShift();
 }
 
 function stopDrive() {
   AUDIO.setSpeed(0, false);
+  if (TRIP) endShift();
+  clearAiTrolleys();
   PHYS.driving = false;
+  const dash = $('dash');
+  if (dash) dash.style.display = 'none';
   CABIN = false;
   if (PAD) { PAD.reset(); PAD.setVisible(false); }
   if (RIG) { RIG.setDoors(false); RIG.setBrake(false); RIG.setOnWire(true); }
@@ -2706,7 +2714,22 @@ function updateDrive(dt) {
     wq.textContent = onWire ? '⚡ на проводе' : '⚠ нет провода';
     wq.style.color = onWire ? '#7ad19b' : '#ff6b60';
   }
+  updateAiTrolleys(dt);
   updateRouteHud(dt);
+  if (TRIP && ROUTE_SESSION) {
+    const hitsNow = DRIVE.hits;
+    TRIP.update(dt, {
+      speed: PHYS.speed,
+      doors: ROUTE_SESSION.state.doors > 0,
+      stopIndex: ROUTE_SESSION.state.stopIndex,
+      offRoute: ROUTE_SESSION.state.offRoute,
+      onWire,
+      collision: hitsNow > _lastHits,
+      finished: ROUTE_SESSION.state.done,
+    });
+    _lastHits = hitsNow;
+    updateDash();
+  } else if (CABIN) updateDash();
 }
 
 /* ================================================================ названия улиц */
@@ -2846,6 +2869,16 @@ const keys = new Set();
 addEventListener('keydown', e => {
   keys.add(e.code);
   if (e.code === 'Escape') { if (PHYS.driving) stopDrive(); cancelRoad(); deselect(); }
+  if (e.code === 'KeyL' && PHYS.driving && RIG) {
+    PHYS.headlights = !PHYS.headlights;
+    RIG.setHeadlights(PHYS.headlights);
+    flash(PHYS.headlights ? 'Фары включены' : 'Фары выключены');
+  }
+  if (e.code === 'KeyP' && PHYS.driving && RIG) {
+    PHYS.wipers = !PHYS.wipers;
+    RIG.setWipers(PHYS.wipers);
+    flash(PHYS.wipers ? 'Дворники включены' : 'Дворники выключены');
+  }
   if (e.code === 'KeyC' && PHYS.driving) {
     CABIN = !CABIN;
     flash(CABIN ? 'Вид из кабины — C, чтобы вернуться' : 'Вид снаружи — C, кабина');
@@ -3368,6 +3401,13 @@ let MODEL_FILE = null;                // выбранная модель
 let RIG = null;                       // «приборы» загруженной модели (колёса, руль, штанги, двери)
 let PAD = null;                       // накладка управления: две педали и руль
 let CABIN = false;                    // вид из кабины (нода Camera_Driver)
+let CAREER = null;                    // карьера: деньги, опыт, класс, рейсы
+let TRIP = null;                      // текущая смена (рейс по маршруту)
+let ANNOUNCER = null;                 // объявления остановок (текст + речь)
+let SPEECH = null;                    // Web Speech API
+let AI_TROLLEYS = [];                 // ИИ-троллейбусы на маршруте (модели GLB)
+let AI_TEMPLATE = null;               // загруженный GLTF, из которого клонируем
+let _lastHits = 0;
 const _camPos = new THREE.Vector3();
 const _camQuat = new THREE.Quaternion();
 const PRECIP = createPrecipitation(THREE);
@@ -3453,6 +3493,182 @@ function attachQuadrant(main, extra) {
   main.meta.extent = [Math.max(ex[0], extra.meta.extent[0]), ex[1] + extra.meta.extent[1]];
 }
 
+/* ================================================================ ИИ-троллейбусы
+ * Две-три машины едут по выбранному маршруту: тормозят у остановок, стоят с открытыми
+ * дверями, крутят колёса. Корпус — та же GLB-модель, что у игрока (клон, общие материалы).
+ */
+function clearAiTrolleys() {
+  for (const a of AI_TROLLEYS) {
+    if (a.root) { scene.remove(a.root); }
+    if (a.rig && a.rig.mixer) a.rig.mixer.stopAllAction();
+  }
+  AI_TROLLEYS = [];
+}
+
+function spawnAiTrolleys() {
+  clearAiTrolleys();
+  if (!ROUTE_SESSION || !AI_TEMPLATE) return;
+  const R = ROUTE_SESSION.route;
+  const n = Math.min(3, Math.max(2, Math.round(R.total / 6000)));
+  for (let i = 0; i < n; i++) {
+    const root = AI_TEMPLATE.scene.clone(true);
+    const box = bodyBox(THREE, root);
+    const lift = -box.min.y + 0.02;
+    root.position.y = lift;
+    root.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    scene.add(root);
+    const rig = createRig(THREE, root, AI_TEMPLATE.animations || []);
+    rig.setHeadlights(true);
+    const logic = createAiTrolley({
+      path: R.path, cum: R.cum, stops: R.stops,
+      startS: (R.total * (i + 0.4)) / n, speed: 10 + i,
+    });
+    AI_TROLLEYS.push({ root, rig, logic, lift });
+  }
+  if (QS.get('debug')) console.log('ИИ-троллейбусы на маршруте:', AI_TROLLEYS.length);
+}
+
+function updateAiTrolleys(dt) {
+  for (const a of AI_TROLLEYS) {
+    const st = a.logic.update(dt);
+    const pose = a.logic.pose();
+    const groundY = TERR ? TERR.heightWorld(pose.x, -pose.y) : 0;
+    a.root.position.set(pose.x, Y.road + 0.02 + groundY + a.lift, -pose.y);
+    a.root.rotation.y = headingToYaw(pose.heading);
+    a.rig.setSpeed(st.speed);
+    a.rig.setSteer(0);
+    a.rig.setDoors(st.doors > 0);
+    a.rig.update(dt);
+  }
+}
+
+/* ================================================================ карьера
+ * Смена = рейс по выбранному маршруту: обслужил остановки, доехал до конечной — получил деньги и опыт.
+ * Логика в web/career.js (проверяется тестом), здесь — интерфейс, объявления и связь с физикой.
+ */
+const SAFE_STORAGE = (() => {
+  try {
+    const k = '__cm_probe__';
+    localStorage.setItem(k, '1');
+    localStorage.removeItem(k);
+    return localStorage;
+  } catch (e) { return null; }
+})();
+
+function initCareerUI() {
+  CAREER = loadCareer(SAFE_STORAGE);
+  SPEECH = createSpeech(window);
+  ANNOUNCER = createAnnouncer({
+    speech: SPEECH,
+    chime: (k) => AUDIO.chime(k === 'alarm' ? 'doors' : k),
+    onText: (text) => {
+      const el = $('dashtext');
+      if (el) { el.textContent = text; clearTimeout(initCareerUI._t); initCareerUI._t = setTimeout(() => { el.textContent = ''; }, 6000); }
+    },
+  });
+  const btn = $('shifts');
+  if (btn) {
+    btn.addEventListener('click', () => {
+      if (PHYS.driving && TRIP) endShift();
+      else if (PHYS.driving) startShift();
+      else startDrive();
+    });
+  }
+  const ok = $('tripsum-ok');
+  if (ok) ok.addEventListener('click', () => { const el = $('tripsum'); if (el) el.style.display = 'none'; });
+  updateCareerUI();
+  if (QS.get('debug')) console.log('карьера:', careerLine(CAREER).rank, '| деньги', CAREER.money, '| опыт', CAREER.xp);
+}
+
+function updateCareerUI() {
+  const line = careerLine(CAREER || { xp: 0 });
+  const l = $('careerline');
+  if (l) l.textContent = `${line.rank} · ${line.money} ₽`;
+  const bar = $('careerbar');
+  if (bar) bar.style.width = Math.round(line.progress * 100) + '%';
+  const st = $('careerstats');
+  if (st) {
+    const next = line.nextXp ? `до следующего ${line.nextXp - line.xp} xp` : 'максимальный класс';
+    st.textContent = `рейсов ${line.trips} · рекорд ${line.best} ₽ · ${next}`;
+  }
+  const btn = $('shifts');
+  if (btn) {
+    if (!PHYS.driving) btn.textContent = 'Начать смену (вождение)';
+    else if (!TRIP) btn.textContent = 'Начать смену на маршруте';
+    else btn.textContent = 'Закончить смену';
+  }
+}
+
+function startShift() {
+  if (!ROUTE) { flash('Сначала выберите маршрут в панели'); return; }
+  TRIP = createTrip(ROUTE, CAREER);
+  ANNOUNCER.emit('start', { ref: ROUTE.ref, name: (ROUTE_SESSION && ROUTE_SESSION.route.stops[0] || {}).n });
+  updateCareerUI();
+  if (QS.get('debug')) console.log('смена начата:', ROUTE.ref, ROUTE_SESSION ? ROUTE_SESSION.route.stops.length : 0, 'остановок');
+}
+
+function endShift() {
+  if (!TRIP) return;
+  const res = TRIP.finish();
+  CAREER = applyResult(CAREER, res);
+  saveCareer(SAFE_STORAGE, CAREER);
+  TRIP = null;
+  ANNOUNCER.emit('finish', { ref: ROUTE ? ROUTE.ref : '' });
+  showTripSummary(res);
+  updateCareerUI();
+}
+
+function showTripSummary(res) {
+  const box = $('tripsum');
+  const body = $('tripsum-body');
+  if (!box || !body) return;
+  const rows = [
+    `Заработано: <b>${res.money} ₽</b>`,
+    `Опыт: <b>+${res.xp} xp</b> (${rankFor(CAREER.xp).title})`,
+    `Остановок обслужено: ${res.stopsServed} из ${res.stopsTotal}`,
+    `Пропущено: ${res.stopsSkipped} · столкновений: ${res.collisions}`,
+    `Пробег: ${(res.distance / 1000).toFixed(1)} км за ${Math.round(res.duration / 60)} мин`,
+  ];
+  const pen = res.penalties || [];
+  if (pen.length) rows.push('<span style="color:#ff8a7a">штрафы: ' +
+    pen.map(p => `${p.reason} (${p.delta} ₽)`).join(', ') + '</span>');
+  const bon = (res.bonuses || []).filter(b => b.delta > 0);
+  if (bon.length) rows.push('<span style="color:#7ad19b">бонусы: ' +
+    bon.map(b => `${b.reason} (+${b.delta} ₽)`).join(', ') + '</span>');
+  body.innerHTML = rows.join('<br>');
+  box.style.display = 'block';
+}
+
+/** Приборная панель в кабине и строка карьеры. */
+function updateDash() {
+  if (!$('dash')) return;
+  const dash = $('dash');
+  dash.style.display = CABIN ? 'block' : 'none';
+  if (!CABIN) return;
+  const sp = $('dashspeed');
+  if (sp) sp.textContent = Math.round(Math.abs(PHYS.speed) * 3.6);
+  const rt = $('dashroute');
+  if (rt) {
+    rt.textContent = ROUTE ? `№${ROUTE.ref} · ${ROUTE.from} → ${ROUTE.to}` : 'маршрут не выбран';
+  }
+  const nx = $('dashnext');
+  if (nx && ROUTE_SESSION) {
+    const info = ROUTE_SESSION.nextInfo();
+    nx.textContent = `${info.name} · ${Math.round(info.dist)} м · ${info.index + 1}/${info.count}`;
+  }
+  const fl = $('dashflags');
+  if (fl) {
+    const flags = [];
+    flags.push(PHYS.onWire ? '⚡ провод' : '⚠ нет провода');
+    if (ROUTE_SESSION) {
+      if (ROUTE_SESSION.state.doors > 0) flags.push('🚪 двери');
+      if (ROUTE_SESSION.state.offRoute) flags.push('⚠ с маршрута');
+    }
+    if (TRIP) flags.push(`💰 ${Math.round(TRIP.trip.earnings)} ₽`);
+    fl.textContent = flags.join(' · ');
+  }
+}
+
 /* ================================================================ модель троллейбуса
  * GLB из архива «trolleybus_all_models»: метровые единицы, нос в −Z, двери справа,
  * надписи на табло не вывернуты (проверка — scripts/check_models.py).
@@ -3469,8 +3685,11 @@ function initModelUI() {
     sel.disabled = true;
     return;
   }
-  sel.innerHTML = MODELS.models
-    .map(m => `<option value="${m.file}">${m.title}</option>`).join('');
+  sel.innerHTML = MODELS.models.map((m) => {
+    const open = isModelUnlocked(CAREER || { xp: 0 }, m.file);
+    const need = MODEL_UNLOCKS[m.file] || 1;
+    return `<option value="${m.file}" ${open ? '' : 'disabled'}>${m.title}${open ? '' : ' 🔒 с ' + need + ' класса'}</option>`;
+  }).join('');
   let saved = null;
   try { saved = localStorage.getItem(MODEL_KEY); } catch (e) {}
   if (!saved || !MODELS.models.some(m => m.file === saved)) saved = MODELS.models[0].file;
@@ -3516,6 +3735,8 @@ function loadPlayerModel(force = false) {
     scene.add(root);
     PHYS.modelLift = lift;
     RIG = createRig(THREE, root, gltf.animations || []);
+    AI_TEMPLATE = gltf;                      // из него клонируем машины для ИИ
+    if (PHYS.driving) spawnAiTrolleys();
     RIG.setHeadlights(true);
     if (QS.get('debug')) {
       console.log('модель загружена:', MODEL_FILE, '| мешей', gltf.scene.children.length,
@@ -3582,7 +3803,7 @@ function setRoute(i) {
   if ($('routeinfo')) {
     $('routeinfo').textContent = `${ROUTE.length / 1000 < 10 ? (ROUTE.length / 1000).toFixed(1) : Math.round(ROUTE.length / 1000)} км · ${ROUTE.stops.length} остановок`;
   }
-  if (PHYS.driving) startRouteFromHere();
+  if (PHYS.driving) { startRouteFromHere(); spawnAiTrolleys(); }
 }
 
 function buildRouteLine() {
@@ -3627,12 +3848,25 @@ function startRouteFromHere() {
 function updateRouteHud(dt) {
   if (!ROUTE_SESSION) return;
   const ev = ROUTE_SESSION.update(PHYS.x, -PHYS.z, PHYS.speed, dt);
+  const infoNow = ROUTE_SESSION.nextInfo();
   for (const e of ev) {
-    if (e === 'arrive') { AUDIO.chime('stop'); }
-    else if (e === 'doorsclose') { AUDIO.chime('doors'); }
-    else if (e === 'finish') { AUDIO.chime('finish'); }
-    else if (e === 'offroute') { AUDIO.wireAlarm(); }
-    if (ev.length && QS.get('debug')) console.log('маршрут:', e);
+    if (e === 'arrive') {
+      const st = ROUTE_SESSION.route.stops[ROUTE_SESSION.state.arrived];
+      if (ANNOUNCER) ANNOUNCER.emit('arrive', { name: st ? st.n : infoNow.name, ref: ROUTE ? ROUTE.ref : '' });
+      else AUDIO.chime('stop');
+    } else if (e === 'doorsclose') {
+      if (ANNOUNCER) ANNOUNCER.emit('depart', { name: infoNow.name, ref: ROUTE ? ROUTE.ref : '' });
+      else AUDIO.chime('doors');
+    } else if (e === 'finish') {
+      if (ANNOUNCER) ANNOUNCER.emit('finish', { ref: ROUTE ? ROUTE.ref : '' });
+      else AUDIO.chime('finish');
+    } else if (e === 'offroute') {
+      if (ANNOUNCER) ANNOUNCER.emit('offroute');
+      else AUDIO.wireAlarm();
+    } else if (e === 'skip') {
+      if (TRIP) TRIP.update(0, { skippedStop: ROUTE_SESSION.state.skipped[ROUTE_SESSION.state.skipped.length - 1] });
+    }
+    if (QS.get('debug')) console.log('маршрут:', e);
   }
   const info = ROUTE_SESSION.nextInfo();
   const now = $('routenow');
@@ -3719,6 +3953,7 @@ async function boot() {
       const mr = await fetch('./models/models.json');
       if (mr.ok) MODELS = await mr.json();
     } catch (e) { MODELS = null; }
+    initCareerUI();
     initModelUI();
     initRouteUI();
     // рельеф: без terrain.json карта остаётся плоской

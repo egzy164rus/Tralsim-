@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "serve": "python3 scripts/serve.py 8000",
-    "test": "node scripts/test_terrain.mjs && node scripts/test_route.mjs && node scripts/test_vehicle.mjs && node scripts/test_drive.mjs && node scripts/test_wires.mjs && node scripts/test_precip.mjs && node scripts/test_audio.mjs",
+    "test": "node scripts/test_terrain.mjs && node scripts/test_route.mjs && node scripts/test_vehicle.mjs && node scripts/test_career.mjs && node scripts/test_drive.mjs && node scripts/test_wires.mjs && node scripts/test_precip.mjs && node scripts/test_audio.mjs",
     "test:drive": "node scripts/test_drive.mjs",
     "test:wires": "node scripts/test_wires.mjs",
     "test:precip": "node scripts/test_precip.mjs",
@@ -20,7 +20,8 @@
     "test:route": "node scripts/test_route.mjs",
     "routes": "python3 scripts/fetch_routes.py",
     "test:vehicle": "node scripts/test_vehicle.mjs",
-    "models": "python3 scripts/check_models.py"
+    "models": "python3 scripts/check_models.py",
+    "test:career": "node scripts/test_career.mjs"
   },
   "engines": {
     "node": ">=20"

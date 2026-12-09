@@ -70,7 +70,7 @@ export function createRouteSession(route, opts = {}) {
   const R = prepareRoute(route);
   const state = {
     route: R, s: 0, lateral: 0, stopIndex: 0, arrived: null, doors: 0,
-    offRoute: false, offTimer: 0, passed: [], announcements: [], done: false,
+    offRoute: false, offTimer: 0, passed: [], skipped: [], cursor: 0, announcements: [], done: false,
   };
   let lastS = 0;
 
@@ -129,6 +129,15 @@ export function createRouteSession(route, opts = {}) {
         events.push('arrive');
       }
     }
+    // прошли остановку, не открыв двери — это пропуск
+    while (state.cursor < R.stops.length && state.s > R.stops[state.cursor].s + cfg.departGap) {
+      if (!state.passed.includes(state.cursor)) {
+        state.skipped.push(state.cursor);
+        events.push('skip');
+      }
+      state.cursor++;
+    }
+
     // уехали от остановки
     if (state.arrived !== null) {
       const st = R.stops[state.arrived];

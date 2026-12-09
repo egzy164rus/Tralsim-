@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Проверка режима карьеры</title>
+<style>
+  body { margin: 0; background: #0f141a; color: #dbe3ec; font: 14px/1.55 system-ui, sans-serif; padding: 18px; }
+  h1 { font-size: 17px; margin: 0 0 10px; }
+  table { border-collapse: collapse; margin: 8px 0 14px; }
+  td, th { border-bottom: 1px solid #232c37; padding: 4px 10px; text-align: left; }
+  .ok { color: #7ad19b; } .bad { color: #ff6b60; }
+  pre { background: #141a21; padding: 10px; border-radius: 8px; overflow: auto; max-height: 40vh; }
+</style>
+</head>
+<body>
+<h1>Карьера, объявления и ИИ-троллейбусы — проверка без рендера</h1>
+<div id="out">…</div>
+<pre id="log"></pre>
+
+<script type="module">
+import {
+  emptyCareer, createTrip, applyResult, careerLine, rankFor, loadCareer, saveCareer,
+} from './career.js';
+import { announceText, createAnnouncer } from './announcer.js';
+import { createAiTrolley } from './ai_trolley.js';
+import { createRouteSession } from './route.js';
+
+const $ = (id) => document.getElementById(id);
+const log = (s) => { $('log').textContent += s + '\n'; };
+const rows = [];
+const check = (name, ok, info = '') => rows.push([name, ok, info]);
+
+async function run() {
+  const routes = await (await fetch('./routes.json')).json();
+  const route = routes.routes.find(r => r.ref === '14' && r.to.includes('ЧМК'));
+  const session = createRouteSession(route);
+  const career0 = emptyCareer();
+  const trip = createTrip(route, career0);
+
+  // виртуальная смена: едем по нитке, на остановках стоим 5 с
+  const at = (dist) => {
+    const cum = session.route.cum, path = session.route.path;
+    let i = 0; while (i < cum.length - 2 && cum[i + 1] < dist) i++;
+    const f = (dist - cum[i]) / (cum[i + 1] - cum[i] || 1);
+    return [path[i][0] + (path[i + 1][0] - path[i][0]) * f, path[i][1] + (path[i + 1][1] - path[i][1]) * f];
+  };
+
+  let s = 0;
+  const dt = 0.25;
+  const servedAt = new Set();
+  while (s < session.route.total - 5) {
+    const info = session.nextInfo();
+    const stop = session.route.stops[info.index];
+    if (stop && Math.abs(stop.s - s) < 6 && !servedAt.has(info.index)) {
+      const [sx, sy] = at(s);
+      // стоим, пока идут двери (не дольше 12 с)
+      for (let k = 0; k < 60; k++) {
+        const ev = session.update(sx, sy, 0, dt);
+        trip.update(dt, { speed: 0, doors: session.state.doors > 0, stopIndex: session.state.stopIndex, onWire: true });
+        if (ev.includes('arrive')) servedAt.add(info.index);
+        if (session.state.doors === 0 && ev.length === 0) break;
+      }
+      if (servedAt.has(info.index)) continue;
+    }
+    const speed = 9;
+    s = Math.min(session.route.total, s + speed * dt);
+    const [x, y] = at(s);
+    session.update(x, y, speed, dt);
+    trip.update(dt, { speed, doors: false, stopIndex: session.state.stopIndex, onWire: true,
+      finished: session.state.done });
+  }
+  const res = trip.finish();
+  const career1 = applyResult(career0, res);
+  const line = careerLine(career1);
+
+  check('рейс обслужил остановки', res.stopsServed >= 30, `${res.stopsServed} из ${res.stopsTotal}`);
+  check('рейс заработал деньги', res.money > 300, `${res.money} ₽`);
+  check('опыт начислен', res.xp > 200, `${res.xp} xp`);
+  check('класс вырос до 3-го', rankFor(career1.xp).level >= 2, rankFor(career1.xp).title);
+  check('сводка карьеры считается', line.money > 0 && line.progress >= 0, `рейсов ${line.trips}, рекорд ${line.best} ₽`);
+
+  // хранилище
+  const store = { d: {}, getItem(k) { return this.d[k] ?? null; }, setItem(k, v) { this.d[k] = v; } };
+  saveCareer(store, career1);
+  check('карьера сохраняется в localStorage-совместимое хранилище', loadCareer(store).money === career1.money);
+
+  // объявления
+  const spoken = [], chimes = [];
+  const ann = createAnnouncer({ speech: { speak: (t) => spoken.push(t) }, chime: (k) => chimes.push(k) });
+  ann.emit('arrive', { name: 'АМЗ' });
+  ann.emit('depart', { name: 'Улица Молдавская' });
+  ann.emit('finish', { ref: '14' });
+  check('объявления озвучиваются', spoken.length === 3, spoken[0]);
+  check('сигналы совпадают с событиями', chimes.join(',') === 'stop,doors,finish', chimes.join(','));
+  check('текст конечной', /Маршрут №14 пройден/.test(announceText('finish', { ref: '14' })));
+
+  // ИИ
+  const ai = createAiTrolley({ path: session.route.path, cum: session.route.cum, stops: session.route.stops, speed: 11 });
+  let doors = 0, maxV = 0;
+  for (let i = 0; i < 1500; i++) { const st = ai.update(0.1); if (st.doors > 0) doors++; maxV = Math.max(maxV, st.speed); }
+  check('ИИ тормозит на остановках', doors > 100, `${doors} кадров с дверями, макс ${maxV.toFixed(1)} м/с`);
+  check('ИИ не превышает скорость', maxV <= 11.01);
+
+  const bad = rows.filter(r => !r[1]);
+  $('out').innerHTML = `<span class="${bad.length ? 'bad' : 'ok'}">${bad.length ? '✘ ' + bad.length + ' проблем' : '✔ все ' + rows.length + ' проверок прошли'}</span>`
+    + '<table><tr><th>проверка</th><th>итог</th><th>данные</th></tr>'
+    + rows.map(r => `<tr><td>${r[0]}</td><td>${r[1] ? '<span class="ok">ok</span>' : '<span class="bad">fail</span>'}</td><td class="k">${r[2]}</td></tr>`).join('')
+    + '</table>';
+  window.__career = { ok: rows.length - bad.length, fail: bad.length, result: res, career: career1 };
+  window.__careerReady = true;
+  log(`рейс: ${res.stopsServed}/${res.stopsTotal} остановок, ${res.money} ₽, ${res.xp} xp, ${(res.distance / 1000).toFixed(1)} км`);
+}
+
+run().catch((e) => {
+  $('out').innerHTML = `<span class="bad">✘ ${e && e.message ? e.message : e}</span>`;
+  window.__careerError = String(e);
+  window.__careerReady = true;
+});
+</script>
+</body>
+</html>
