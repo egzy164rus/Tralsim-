@@ -4,6 +4,7 @@
  * Состояние хранится в localStorage (ключ cm_career), но модуль этого не требует:
  * хранилище передаётся снаружи (можно подставить заглушку).
  */
+import { punctualityStatus } from './schedule.js';
 
 export const RANKS = [
   { level: 1, xp: 0, title: 'Стажёр', pay: 1.0 },
@@ -26,7 +27,8 @@ export const RATES = {
   penaltyCollision: 10,  // столкновение
   penaltyDoorsMoving: 15, // двери открыты на ходу
   penaltyOffRoute: 20,   // ушёл с маршрута (за рейс)
-  penaltyWire: 5,        // ехал без провода дольше 10 с
+  penaltyWire: 5,
+  scheduleBonus: 40,        // премия: рейс по расписанию
 };
 
 export function rankFor(xp) {
@@ -102,6 +104,7 @@ export function createTrip(route, career, opts = {}) {
     offRouteTime: 0,
     noWireTime: 0,
     hardBrakes: 0,
+    punctual: { onTime: 0, late: 0, early: 0, deltaSum: 0 },
     distance: 0,
     earnings: 0,
     events: [],
@@ -115,6 +118,15 @@ export function createTrip(route, career, opts = {}) {
   let doorsOpenMoving = false;
   let offRouteWarned = false;
   let wireWarned = false;
+
+  /** Отметка прибытия на остановку: отклонение от расписания в секундах. */
+  function noteArrival(deltaSec) {
+    if (!Number.isFinite(deltaSec)) return;
+    const st = punctualityStatus(deltaSec);
+    trip.punctual[st === 'on-time' ? 'onTime' : st]++;
+    trip.punctual.deltaSum += deltaSec;
+    return st;
+  }
 
   function money(delta, reason) {
     trip.earnings += delta;
@@ -187,6 +199,11 @@ export function createTrip(route, career, opts = {}) {
     if (trip.hardBrakes === 0) money(Math.round(rates.comfortBonus * pay), 'плавное вождение');
     if (trip.offRouteTime >= 5) money(-rates.penaltyOffRoute, 'ушли с маршрута');
     if (trip.noWireTime > 10) money(-rates.penaltyWire, 'езда без провода');
+    // пунктуальность: если почти все остановки взяты по графику — премия
+    const served = trip.punctual.onTime + trip.punctual.late + trip.punctual.early;
+    if (served >= 3 && trip.punctual.onTime / served >= 0.8) {
+      money(Math.round((rates.scheduleBonus || 40) * pay), 'рейс по расписанию');
+    }
     return summary();
   }
 
@@ -196,6 +213,7 @@ export function createTrip(route, career, opts = {}) {
     return {
       money: moneyEarned,
       xp,
+      punctual: { ...trip.punctual },
       stopsServed: trip.stopsServed,
       stopsTotal: trip.stopsTotal,
       stopsSkipped: trip.stopsSkipped,
@@ -207,7 +225,7 @@ export function createTrip(route, career, opts = {}) {
     };
   }
 
-  return { trip, update, finish, summary };
+  return { trip, update, finish, summary, noteArrival };
 }
 
 /** Начисляет итог рейса в карьеру и возвращает обновлённое состояние. */

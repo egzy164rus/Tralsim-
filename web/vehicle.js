@@ -116,6 +116,11 @@ export function createRig(THREE, root, animations = []) {
     .map(find).filter(Boolean);
   const cameraNode = find('Camera_Driver');
   const steeringWheel = attachSteeringWheel(THREE, root, cameraNode);
+  // штанги: их поворотом управляем сами (в клипах есть только грубые «поднять/опустить»)
+  const polePivots = [];
+  root.traverse((o) => {
+    if (/^Pole_[LR]_Pivot$/.test(o.name || '')) polePivots.push({ node: o, base: o.quaternion.clone() });
+  });
 
   const beams = [];
   root.traverse((o) => {
@@ -143,10 +148,11 @@ export function createRig(THREE, root, animations = []) {
   };
 
   const state = { speed: 0, steer: 0, wheelDeg: 0, doors: false, onWire: true, brake: false,
-                  headlights: false, spin: 0, wipers: false };
+                  headlights: false, spin: 0, wipers: false,
+                  poleSlip: 0, poleTarget: 0, t: 0 };
 
   return {
-    root, mixer, cameraNode, steerNodes, spinNodes, steeringWheel, state, actions,
+    root, mixer, cameraNode, steerNodes, spinNodes, steeringWheel, polePivots, state, actions,
     /** скорость (м/с) и поворот колёс; знаки — как в физике */
     setSpeed(v) { state.speed = v; },
     setSteer(uiSteer) {
@@ -163,10 +169,16 @@ export function createRig(THREE, root, animations = []) {
       state.doors = open;
       play(open ? CLIPS.doorsOpen : CLIPS.doorsClose);
     },
+    /** Штанги: на проводе — прижаты, без провода — плавно уходят назад и покачиваются. */
     setOnWire(on) {
       if (state.onWire === on) return;
       state.onWire = on;
-      play(on ? CLIPS.polesLower : CLIPS.polesRaise);
+      state.poleTarget = on ? 0 : 1;
+    },
+    /** Ручной наклон штанг 0…1 (для отладки и схода с провода). */
+    setPoleSlip(v) {
+      state.poleSlip = Math.max(0, Math.min(1, v));
+      state.poleTarget = state.poleSlip;
     },
     setBrake(on) {
       if (state.brake === on) return;
@@ -184,10 +196,27 @@ export function createRig(THREE, root, animations = []) {
       state.wipers = on;
       if (on) play(CLIPS.wipers, { loop: true }); else stop(CLIPS.wipers);
     },
-    /** крутим колёса и анимации; вызывать каждый кадр */
+    /** крутим колёса, штанги и анимации; вызывать каждый кадр */
     update(dt) {
+      state.t += dt;
       state.spin += wheelSpinDelta(state.speed, dt);
       for (const n of spinNodes) n.rotation.x = state.spin;
+
+      // наклон штанг: цель 0 — на проводе, 1 — сорвались; идём к цели плавно
+      const goal = state.poleTarget || 0;
+      const d = goal - state.poleSlip;
+      if (Math.abs(d) > 1e-4) {
+        const step = Math.min(Math.abs(d), dt * 2.4);
+        state.poleSlip += Math.sign(d) * step;
+      }
+      if (polePivots.length) {
+        const sway = state.poleSlip > 0.02 ? Math.sin(state.t * 9) * 0.05 * state.poleSlip : 0;
+        const angle = -(0.55 * state.poleSlip + sway);      // назад по ходу (нос в −Z)
+        for (const p of polePivots) {
+          p.node.quaternion.copy(p.base).multiply(
+            new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), angle));
+        }
+      }
       mixer.update(dt);
     },
   };

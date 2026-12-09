@@ -14,6 +14,9 @@ import { createSpeech, createAnnouncer } from './announcer.js';
 import { createAiTrolley } from './ai_trolley.js';
 import { quadrantsForRoute, coveredPart, routeBBox } from './quadrants.js';
 import { polePlacement } from './poles.js';
+import { createSchedule, scheduleDelta, punctualityStatus, STATUS_TEXT, formatDelta, formatClock, nextDepartures } from './schedule.js';
+import { boardLines, makeBoardTexture } from './stopsign.js';
+import { createWinterService, winterSummary, ICE_GRIP, TRUCK_SPEED } from './winter.js';
 
 /* ================================================================ база */
 const $ = id => document.getElementById(id);
@@ -1528,12 +1531,47 @@ function makeStopSign(numbers) {
 }
 
 const STOP_POINTS = [];
+/** Номера маршрутов, которые проходят мимо точки (в пределах 45 м). */
+function routesNearPoint(x, y) {
+  const out = [];
+  if (!ROUTES || !(ROUTES.routes || []).length) return out;
+  for (const r of ROUTES.routes) {
+    const p = r.path || [];
+    for (let i = 0; i < p.length; i++) {
+      if (Math.hypot(p[i][0] - x, p[i][1] - y) < 45) { if (!out.includes(r.ref)) out.push(r.ref); break; }
+    }
+  }
+  return out.slice(0, 6);
+}
+
+/** Перерисовать табло павильонов под текущий маршрут и время смены. */
+function refreshStopBoards() {
+  if (!STOP_INFO.length) return;
+  for (const info of STOP_INFO) {
+    let idx = 0, sched = SCHEDULE;
+    if (sched && info.name) {
+      const j = sched.stops.findIndex(st => st.n === info.name);
+      if (j >= 0) idx = j;
+    }
+    const lines = boardLines({
+      name: info.name, routes: info.routes.length ? info.routes : undefined,
+      schedule: sched, stopIndex: idx, now: TRIP_CLOCK,
+    });
+    const old = info.mat.map;
+    info.mat.map = makeBoardTexture(THREE, lines, { w: 320, h: 208 });
+    info.mat.needsUpdate = true;
+    if (old && old.dispose) old.dispose();
+  }
+  if (QS.get('debug')) console.log('табло остановок обновлено:', STOP_INFO.length);
+}
+
 function buildStops() {
   STOP_POINTS.length = 0;
   const root = group('stops');
   const numbers = [7, 12, 14, 17];
   const signTex = makeStopSign(numbers);
-  const signMat = new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.55, metalness: 0.05, side: THREE.DoubleSide });
+  // табло у каждого павильона своё: название, номера маршрутов и расписание
+  const signBase = new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.55, metalness: 0.05, side: THREE.DoubleSide });
   const shelterMat = new THREE.MeshStandardMaterial({ color: '#9aa3ad', roughness: 0.5, metalness: 0.4 });
   const glassMat = new THREE.MeshStandardMaterial({ color: '#a9c3d4', roughness: 0.1, metalness: 0.3, transparent: true, opacity: 0.42 });
   const benchMat = new THREE.MeshStandardMaterial({ color: '#6e5238', roughness: 0.85 });
@@ -1603,7 +1641,8 @@ function buildStops() {
   const poleG = new THREE.CylinderGeometry(0.06, 0.06, 3.0, 6);
   const signG = new THREE.PlaneGeometry(1.1, 0.82);
 
-  for (const [x, y, yaw] of pts) {
+  STOP_INFO.length = 0;
+  for (const [x, y, yaw, name] of pts) {
     STOP_POINTS.push([x, y]);
     push(shelGeos, roofG, x, y, yaw, 0, 2.6, 0);
     for (const sx of [-2.1, 2.1]) for (const sz of [-0.85, 0.85]) {
@@ -1614,7 +1653,18 @@ function buildStops() {
     for (const sx of [-1.3, 1.3]) push(benchGeos, legG, x, y, yaw, sx, 0.28, -0.55);
     push(benchGeos, binG, x, y, yaw, 1.9, 0.35, -0.6);
     push(shelGeos, poleG, x, y, yaw, -2.6, 1.5, 0.4);
-    push(signGeos, signG, x, y, yaw + Math.PI * 0.15, -2.6, 3.0, 0.4);
+    // отдельный меш табло (своя текстура на каждую остановку)
+    const mat = signBase.clone();
+    const sign = new THREE.Mesh(signG, mat);
+    sign.position.set(
+      x + Math.cos(yaw + Math.PI * 0.15) * -2.6,
+      Y.walk + 3.0,
+      -y - Math.sin(yaw + Math.PI * 0.15) * -2.6);
+    sign.rotation.y = -yaw - Math.PI * 0.15;
+    sign.castShadow = true;
+    root.add(sign);
+    const routesHere = routesNearPoint(x, y);
+    STOP_INFO.push({ x, y, name: name || '', routes: routesHere, mat, mesh: sign });
   }
   const addMerged = (arr, mat) => {
     if (!arr.length) return;
@@ -1627,7 +1677,7 @@ function buildStops() {
   addMerged(shelGeos, shelterMat);
   addMerged(glassGeos, glassMat);
   addMerged(benchGeos, benchMat);
-  addMerged(signGeos, signMat);
+  // signGeos больше не сливаем: у каждой остановки свой меш табло
   if (QS.get('debug')) console.log('остановок:', pts.length, 'из', cand.length);
 }
 
@@ -2696,6 +2746,14 @@ function updateDrive(dt) {
     steer: -uiSteer,                      // в физике положительный steer — влево
     boost: keys.has('ShiftLeft') || keys.has('ShiftRight'),
   };
+  // сцепление: зимой скользко, на посыпанной полосе — лучше
+  const gripTarget = weatherSnow
+    ? (WINTER && WINTER.state.active !== undefined && GRITTER && GRITTER.visible
+        ? WINTER.gripAt(PHYS.x, -PHYS.z, ICE_GRIP) : ICE_GRIP)
+    : 1;
+  GRIP_CUR += (gripTarget - GRIP_CUR) * Math.min(1, dt * 4);
+  DRIVE.setGrip(GRIP_CUR);
+
   const hitsBefore = DRIVE.hits;
   const st = DRIVE.step(dt, input);
   AUDIO.setSpeed(st.speed, true);
@@ -2752,6 +2810,12 @@ function updateDrive(dt) {
     wq.textContent = onWire ? '⚡ на проводе' : '⚠ нет провода';
     wq.style.color = onWire ? '#7ad19b' : '#ff6b60';
   }
+  if (TRIP) {
+    TRIP_CLOCK += dt;                            // часы смены
+    const m = Math.floor(TRIP_CLOCK / 300);       // табло перерисовываем раз в 5 минут
+    if (m !== BOARD_MIN && STOP_INFO.length) { BOARD_MIN = m; refreshStopBoards(); }
+  }
+  updateWinter(dt);
   updateAiTrolleys(dt);
   updateRouteHud(dt);
   if (TRIP && ROUTE_SESSION) {
@@ -3173,7 +3237,8 @@ const LAYER_MAP = {
   't-g': ['landuse', 'green'],
   't-t': ['trees'],
   't-car': ['cars', 'yards'],
-  't-lamp': ['lamps', 'snowpiles'],
+  't-lamp': ['lamps'],
+  't-snowpiles': ['snowpiles'],
   't-traffic': ['traffic', 'cars'],
   't-lights': ['lights'],
   't-stops': ['stops', 'stopmarks', 'depot'],
@@ -3198,6 +3263,9 @@ function wireUI() {
     snd.addEventListener('click', () => { armAudio(); AUDIO.toggleMuted(); paint(); });
     paint();
   }
+
+  const gr = $('t-gritter');
+  if (gr) gr.addEventListener('change', () => { gr.checked ? startWinterService() : stopWinterService(); });
 
   const sh = $('t-s');
   if (sh) sh.addEventListener('change', () => {
@@ -3507,6 +3575,14 @@ let SPEECH = null;                    // Web Speech API
 let AI_TROLLEYS = [];                 // ИИ-троллейбусы на маршруте (модели GLB)
 let AI_TEMPLATE = null;               // загруженный GLTF, из которого клонируем
 let _lastHits = 0;
+let SCHEDULE = null;                  // расписание текущего маршрута
+let TRIP_CLOCK = 0;                   // время смены, секунды от начала суток
+let STOP_INFO = [];                   // павильоны: {x, y, name, routes, mat}
+let WINTER = null;                    // зимняя уборка (разбрасыватель)
+let GRITTER = null;                   // его машина
+let PILE_DATA = null;                 // сугробы + их InstancedMesh (для уборки)
+let GRIP_CUR = 1;                     // текущее сцепление (плавно к целевому)
+let BOARD_MIN = -1;                   // последняя минута, на которую перерисованы табло
 const _camPos = new THREE.Vector3();
 const _camQuat = new THREE.Quaternion();
 const PRECIP = createPrecipitation(THREE);
@@ -3701,6 +3777,8 @@ function updateCareerUI() {
 function startShift() {
   if (!ROUTE) { flash('Сначала выберите маршрут в панели'); return; }
   TRIP = createTrip(ROUTE, CAREER);
+  TRIP_CLOCK = SCHEDULE ? SCHEDULE.start : 5 * 3600 + 30 * 60;
+  if (STOP_INFO.length) refreshStopBoards();
   ANNOUNCER.emit('start', { ref: ROUTE.ref, name: (ROUTE_SESSION && ROUTE_SESSION.route.stops[0] || {}).n });
   updateCareerUI();
   if (QS.get('debug')) console.log('смена начата:', ROUTE.ref, ROUTE_SESSION ? ROUTE_SESSION.route.stops.length : 0, 'остановок');
@@ -3739,6 +3817,28 @@ function showTripSummary(res) {
 }
 
 /** Приборная панель в кабине и строка карьеры. */
+/** Строка расписания в панели маршрута. */
+function updateScheduleHud() {
+  const el = $('scheduleinfo');
+  if (!el) return;
+  if (!SCHEDULE || !ROUTE) { el.textContent = '—'; return; }
+  const dep = nextDepartures(SCHEDULE, 0, SCHEDULE.start, 3);
+  el.textContent = `График: старт ${formatClock(SCHEDULE.start)} · интервал ${Math.round(SCHEDULE.headway / 60)} мин`
+    + (dep.length ? ` · отправления ${dep.join(', ')}` : '');
+}
+
+/** Строка уборки: сколько сугробов осталось и где машина. */
+function updateWinterHud() {
+  const el = $('winterinfo');
+  if (!el) return;
+  if (!WINTER || !GRITTER || !GRITTER.visible) {
+    el.textContent = weatherSnow ? 'Разбрасыватель в парке' : 'Зимняя уборка выключена';
+    return;
+  }
+  const sum = winterSummary(WINTER);
+  el.textContent = `Уборка: ${sum.text} · ${Math.round(WINTER.progress() * 100)} % нитки`;
+}
+
 function updateDash() {
   if (!$('dash')) return;
   const dash = $('dash');
@@ -3764,6 +3864,10 @@ function updateDash() {
       if (ROUTE_SESSION.state.offRoute) flags.push('⚠ с маршрута');
     }
     if (TRIP) flags.push(`💰 ${Math.round(TRIP.trip.earnings)} ₽`);
+    if (TRIP && SCHEDULE && ROUTE_SESSION) {
+      const d = scheduleDelta(SCHEDULE, TRIP_CLOCK - SCHEDULE.start, ROUTE_SESSION.state.s);
+      flags.push(`${formatClock(TRIP_CLOCK)} · ${STATUS_TEXT[punctualityStatus(d)]} ${formatDelta(d)}`);
+    }
     fl.textContent = flags.join(' · ');
   }
 }
@@ -3898,6 +4002,9 @@ function setRoute(i) {
   if (!ROUTES || !(ROUTES.routes || [])[i]) return;
   ROUTE = ROUTES.routes[i];
   ROUTE_SESSION = createRouteSession(ROUTE);
+  SCHEDULE = createSchedule(ROUTE);
+  updateScheduleHud();
+  if (STOP_INFO.length) refreshStopBoards();     // табло: название, номера, ближайшие рейсы
   try { localStorage.setItem(ROUTE_KEY, String(ROUTE.id)); } catch (e) {}
   buildRouteLine();
   if ($('routeinfo')) {
@@ -3962,6 +4069,10 @@ function updateRouteHud(dt) {
   for (const e of ev) {
     if (e === 'arrive') {
       const st = ROUTE_SESSION.route.stops[ROUTE_SESSION.state.arrived];
+      if (TRIP && SCHEDULE) {
+        const sNow = ROUTE_SESSION.route.stops[ROUTE_SESSION.state.arrived] ? ROUTE_SESSION.route.stops[ROUTE_SESSION.state.arrived].s : ROUTE_SESSION.state.s;
+        TRIP.noteArrival(scheduleDelta(SCHEDULE, TRIP_CLOCK - SCHEDULE.start, sNow));
+      }
       if (ANNOUNCER) ANNOUNCER.emit('arrive', { name: st ? st.n : infoNow.name, ref: ROUTE ? ROUTE.ref : '' });
       else AUDIO.chime('stop');
     } else if (e === 'doorsclose') {
@@ -4291,6 +4402,7 @@ function setWeather(w) {
     m.needsUpdate = true;
   }
   PRECIP.set(w === 'snow' ? 'snow' : w === 'rain' ? 'rain' : 'none');
+  if (typeof updateWinterHud === 'function') updateWinterHud();
   AUDIO.setAmbience(w === 'rain' ? 'rain' : (w === 'snow' || w === 'winter') ? 'snow' : 'none');
   applyTime(hour);
 }
@@ -4333,11 +4445,13 @@ function buildSnowPiles() {
   const mat = new THREE.MeshStandardMaterial({ color: '#eef3f8', roughness: 0.75, metalness: 0.0 });
   const im = new THREE.InstancedMesh(geo, mat, spots.length);
   const o = new THREE.Object3D();
+  const piles = new Array(spots.length);
   for (let i = 0; i < spots.length; i++) {
+    const s = 0.9 + Math.random() * 0.8;
+    piles[i] = { x: spots[i][0], y: spots[i][1], ang: spots[i][2], sxy: 1.9 * s, sy: 0.55 * s, sz: 1.1 * s, cleared: 0 };
     o.position.set(spots[i][0], Y.curb + 0.05, -spots[i][1]);
     o.rotation.set(0, spots[i][2], 0);
-    const s = 0.9 + Math.random() * 0.8;
-    o.scale.set(1.9 * s, 0.55 * s, 1.1 * s);
+    o.scale.set(piles[i].sxy, piles[i].sy, piles[i].sz);
     o.updateMatrix();
     im.setMatrixAt(i, o.matrix);
   }
@@ -4345,6 +4459,121 @@ function buildSnowPiles() {
   im.castShadow = true;
   im.receiveShadow = true;
   root.add(im);
+  PILE_DATA = { im, piles, o, dirty: false };
+}
+
+/** Убирает сугроб: масштаб инстанса сжимается по мере уборки. */
+function applyPileCleared(i) {
+  const D = PILE_DATA;
+  if (!D || !D.piles[i]) return;
+  const p = D.piles[i];
+  const k = Math.max(0, 1 - p.cleared);
+  D.o.position.set(p.x, Y.curb + 0.05, -p.y);
+  D.o.rotation.set(0, p.ang, 0);
+  D.o.scale.set(p.sxy * (0.35 + 0.65 * k), p.sy * k, p.sz * (0.35 + 0.65 * k));
+  D.o.updateMatrix();
+  D.im.setMatrixAt(i, D.o.matrix);
+  D.dirty = true;
+}
+
+function flushPileInstances() {
+  if (PILE_DATA && PILE_DATA.dirty) {
+    PILE_DATA.im.instanceMatrix.needsUpdate = true;
+    PILE_DATA.dirty = false;
+  }
+}
+
+/* ---------------- зимняя уборка: разбрасыватель песка ---------------- */
+
+function buildGritter() {
+  const g = new THREE.Group();
+  const white = new THREE.MeshStandardMaterial({ color: '#e9ecf1', roughness: 0.55, metalness: 0.25 });
+  const yellow = new THREE.MeshStandardMaterial({ color: '#f2b21c', roughness: 0.5, metalness: 0.2 });
+  const dark = new THREE.MeshStandardMaterial({ color: '#2a2f38', roughness: 0.85 });
+  const steel = new THREE.MeshStandardMaterial({ color: '#9aa3ad', roughness: 0.45, metalness: 0.6 });
+  const glass = new THREE.MeshStandardMaterial({ color: '#16202c', roughness: 0.2, metalness: 0.7 });
+
+  const cab = new THREE.Mesh(new THREE.BoxGeometry(2.3, 1.85, 2.4), yellow);
+  cab.position.set(0, 1.75, -2.2);
+  const glassF = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.85, 0.08), glass);
+  glassF.position.set(0, 2.05, -3.38);
+  const body = new THREE.Mesh(new THREE.BoxGeometry(2.45, 1.35, 4.3), white);
+  body.position.set(0, 1.55, 1.1);
+  const hopper = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.55, 3.2), steel);
+  hopper.position.set(0, 2.45, 1.1);
+  const spinner = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 0.1, 14), steel);
+  spinner.position.set(0, 0.95, 3.35);
+  const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.17, 10, 8),
+    new THREE.MeshStandardMaterial({ color: '#ff8a00', emissive: '#ff6a00', emissiveIntensity: 2.2, roughness: 0.4 }));
+  beacon.position.set(0, 2.85, -2.2);
+  const plow = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.75, 0.3), steel);
+  plow.position.set(0, 0.75, -3.9);
+  plow.rotation.x = -0.35;
+  g.add(cab, glassF, body, hopper, spinner, beacon, plow);
+
+  const wheelGeo = new THREE.CylinderGeometry(0.55, 0.55, 0.36, 14);
+  for (const [wx, wz] of [[-1.15, -2.3], [1.15, -2.3], [-1.15, 1.0], [1.15, 1.0], [-1.15, 2.4], [1.15, 2.4]]) {
+    const w = new THREE.Mesh(wheelGeo, dark);
+    w.rotation.z = Math.PI / 2;
+    w.position.set(wx, 0.55, wz);
+    g.add(w);
+  }
+  g.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+  g.userData.beacon = beacon;
+  return g;
+}
+
+/** Расстояние от точки до нитки маршрута, м. */
+function distToPath(path, x, y) {
+  let best = Infinity;
+  for (let i = 1; i < path.length; i++) {
+    const a = path[i - 1], b = path[i];
+    const vx = b[0] - a[0], vy = b[1] - a[1];
+    const L2 = vx * vx + vy * vy || 1;
+    let u = ((x - a[0]) * vx + (y - a[1]) * vy) / L2;
+    u = u < 0 ? 0 : u > 1 ? 1 : u;
+    const d = Math.hypot(x - (a[0] + vx * u), y - (a[1] + vy * u));
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+/** Ставит разбрасыватель на нитку маршрута (по расписанию уборки). */
+function startWinterService() {
+  if (!ROUTE_SESSION || !ROUTE_SESSION.route) { flash('Сначала выберите маршрут'); return; }
+  if (!PILE_DATA || !PILE_DATA.piles.length) { flash('Сугробов на карте нет'); return; }
+  const path = ROUTE_SESSION.route.path;
+  // убираем только сугробы вдоль своего маршрута
+  const piles = PILE_DATA.piles.filter(p => distToPath(path, p.x, p.y) < 30);
+  if (!piles.length) { flash('Вдоль маршрута сугробов нет'); return; }
+  WINTER = createWinterService({ path, piles, speed: TRUCK_SPEED, startS: 0 });
+  if (!GRITTER) { GRITTER = buildGritter(); scene.add(GRITTER); }
+  GRITTER.visible = true;
+  if (G.snowpiles) G.snowpiles.visible = true;
+  const cb = $('t-snowpiles');
+  if (cb) cb.checked = true;
+  flash('Уборка: разбрасыватель вышел на маршрут');
+  updateWinterHud();
+}
+
+function stopWinterService() {
+  if (GRITTER) GRITTER.visible = false;
+  updateWinterHud();
+}
+
+function updateWinter(dt) {
+  if (!WINTER || !GRITTER || !GRITTER.visible) return;
+  const res = WINTER.update(dt);
+  const st = WINTER.state;
+  GRITTER.position.set(st.x, Y.road + 0.02, -st.y);
+  GRITTER.rotation.y = -st.heading - Math.PI / 2;
+  const bc = GRITTER.userData.beacon;
+  if (bc) bc.material.emissiveIntensity = 1.4 + Math.sin(performance.now() * 0.006) * 1.1;
+  if (res.touched && res.touched.length) {
+    for (const i of res.touched) applyPileCleared(i);
+    flushPileInstances();
+  }
+  if (st.s - (WINTER.lastHud || 0) > 25) { WINTER.lastHud = st.s; updateWinterHud(); }
 }
 
 /* ============================================ редактор: столбы и провода */

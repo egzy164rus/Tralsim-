@@ -14,6 +14,7 @@ export function createDrive(opts = {}) {
     // настройки движения
     accel: 2.6, brake: 3.2, vmax: 16.5, vrev: -4.5,   // сервисный тормоз троллейбуса ~3 м/с²
     drag: 0.9, steerRate: 0.55,                       // накат + сопротивление
+    grip: 1.0,                                        // сцепление: 1 — асфальт, 1,25 — посыпано, 0,9 — снег
     // корпус: три окружности вдоль оси
     circles: [-4.2, 0, 4.2], radius: 1.45,       // корпус по умолчанию: ~11 м × 2,9 м
     maxBox: 220,              // боксы больше этого — мусор, пропускаем
@@ -144,6 +145,12 @@ export function createDrive(opts = {}) {
     return false;
   };
 
+  /** Сцепление с дорогой: 1 — обычный асфальт, 1,25 — посыпано песком, 0,9 — снег/лёд. */
+  D.setGrip = function (g) {
+    D.grip = Math.max(0.5, Math.min(1.6, Number(g) || 1));
+    return D.grip;
+  };
+
   D.reset = function (x, z, heading) {
     D.x = x; D.z = z; D.heading = heading || 0;
     D.speed = 0; D.hits = 0; D.lastHit = null;
@@ -158,10 +165,10 @@ export function createDrive(opts = {}) {
 
     // продольная динамика
     D.braking = false;
-    if (gas) D.speed += D.accel * (boost ? 1.8 : 1) * dt;
+    if (gas) D.speed += D.accel * (boost ? 1.8 : 1) * Math.min(1.15, D.grip) * dt;
     else if (back) {
       // тормоз: гасим ход сервисным тормозом, у остановки плавно трогаемся назад
-      D.speed -= (D.speed > 0.2 ? D.brake : 1.5) * dt;
+      D.speed -= (D.speed > 0.2 ? D.brake * D.grip : 1.5) * dt;
       D.braking = true;
     } else D.speed -= Math.sign(D.speed) * D.drag * dt;
     const vmax = D.vmax * (boost ? 1.25 : 1);
