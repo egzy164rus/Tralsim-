@@ -153,6 +153,41 @@ export function createAudio() {
     src.start(t); src.stop(t + 0.34);
   };
 
+
+  /* Двухтональный сигнал остановки: «дзынь-дон» при подъезде/закрытии дверей. */
+  A.chime = function (kind = 'stop') {
+    if (!A.started) return;
+    const t = now();
+    const pairs = kind === 'doors' ? [880, 660] : kind === 'finish' ? [660, 990] : [740, 587];
+    pairs.forEach((f, i) => {
+      const o = A.ctx.createOscillator();
+      const g = A.ctx.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(f, t + i * 0.18);
+      g.gain.setValueAtTime(0.0001, t + i * 0.18);
+      g.gain.exponentialRampToValueAtTime(0.16, t + i * 0.18 + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + i * 0.18 + 0.42);
+      o.connect(g); g.connect(A.master);
+      o.start(t + i * 0.18); o.stop(t + i * 0.18 + 0.44);
+    });
+  };
+
+  /* Токоприёмники потеряли провод: короткий тревожный сигнал. */
+  A.wireAlarm = function () {
+    if (!A.started) return;
+    const t = now();
+    const o = A.ctx.createOscillator();
+    const g = A.ctx.createGain();
+    o.type = 'square';
+    o.frequency.setValueAtTime(520, t);
+    o.frequency.exponentialRampToValueAtTime(240, t + 0.5);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.08, t + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.55);
+    o.connect(g); g.connect(A.master);
+    o.start(t); o.stop(t + 0.56);
+  };
+
   A.setMuted = function (m) {
     A.muted = !!m;
     if (A.master) A.master.gain.setTargetAtTime(A.muted ? 0 : 0.9, now(), 0.05);

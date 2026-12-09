@@ -5,6 +5,7 @@ import { weldCorridors } from './wires.js';
 import { createPrecipitation } from './precip.js';
 import { createAudio } from './audio.js';
 import { loadTerrain, displaceGeometry, applyTerrainToScene } from './terrain.js';
+import { createRouteSession, routesInArea, routeLabel } from './route.js';
 
 /* ================================================================ база */
 const $ = id => document.getElementById(id);
@@ -2585,7 +2586,8 @@ function startDrive() {
     const d = p[0] * p[0] + p[1] * p[1];
     if (d < best) { best = d; sx = p[0]; sy = p[1]; }
   }
-  DRIVE.reset(sx, -sy, Math.PI / 2);           // курс на восток вдоль улицы
+  if (ROUTE_SESSION) { startRouteFromHere(); }
+  else DRIVE.reset(sx, -sy, Math.PI / 2);      // курс на восток вдоль улицы
   PHYS.x = DRIVE.x; PHYS.z = DRIVE.z; PHYS.heading = DRIVE.heading; PHYS.speed = 0;
   PHYS.bus.visible = true;
   controls.enabled = false;
@@ -2623,8 +2625,15 @@ function onBusHit() {
 
 function updateDrive(dt) {
   if (!PHYS.driving) return;
+  // токоприёмники: без провода тяги нет
+  const wireD = trolleyDist(PHYS.x, -PHYS.z);
+  const onWire = wireD < 4.2;
+  if (onWire !== PHYS.onWire) {
+    PHYS.onWire = onWire;
+    if (!onWire) { AUDIO.wireAlarm(); if (QS.get('debug')) console.log('сход токоприёмников, до провода', wireD.toFixed(1), 'м'); }
+  }
   const input = {
-    gas: keys.has('KeyW') || keys.has('ArrowUp'),
+    gas: (keys.has('KeyW') || keys.has('ArrowUp')) && onWire,
     brake: keys.has('KeyS') || keys.has('ArrowDown'),
     left: keys.has('KeyA') || keys.has('ArrowLeft'),
     right: keys.has('KeyD') || keys.has('ArrowRight'),
@@ -2654,6 +2663,12 @@ function updateDrive(dt) {
 
   const sp = $('drivespeed');
   if (sp) sp.textContent = Math.round(Math.abs(PHYS.speed) * 3.6) + ' км/ч';
+  const wq = $('drivewire');
+  if (wq) {
+    wq.textContent = onWire ? '⚡ на проводе' : '⚠ нет провода';
+    wq.style.color = onWire ? '#7ad19b' : '#ff6b60';
+  }
+  updateRouteHud(dt);
 }
 
 /* ================================================================ названия улиц */
@@ -3050,6 +3065,7 @@ const LAYER_MAP = {
   't-lights': ['lights'],
   't-stops': ['stops', 'stopmarks', 'depot'],
   't-peds': ['peds'],
+  't-route': ['route'],
   't-signs': ['signs'],
   't-wire': ['wire', 'userpoles', 'userwires'],
   't-l': ['labels'],
@@ -3301,6 +3317,10 @@ function initQuadrantUI() {
   }
 }
 let TERR = null;                      // высоты рельефа (null — плоская карта)
+let ROUTES = null;                    // web/routes.json: маршруты троллейбуса из OSM
+let ROUTE = null;                     // выбранный маршрут
+let ROUTE_SESSION = null;             // сессия: следующая остановка, двери, сход
+let ROUTE_LINE = null;                // линия маршрута на карте
 const PRECIP = createPrecipitation(THREE);
 const AUDIO = createAudio();
 
@@ -3384,6 +3404,128 @@ function attachQuadrant(main, extra) {
   main.meta.extent = [Math.max(ex[0], extra.meta.extent[0]), ex[1] + extra.meta.extent[1]];
 }
 
+/* ================================================================ маршруты
+ * web/routes.json — реальные маршруты МУП «Челябгортранс» из OSM:
+ * номер, конечные, нитка и порядок остановок. Вождение идёт по выбранному маршруту:
+ * HUD показывает следующую остановку и метры до неё, на остановке открываются двери,
+ * при уходе с нитки — «сход с маршрута», без провода — тяга пропадает.
+ */
+const ROUTE_KEY = 'cm_route';
+
+function routeIndex() {
+  if (!ROUTES) return -1;
+  let saved = null;
+  try { saved = localStorage.getItem(ROUTE_KEY); } catch (e) {}
+  const list = routesInArea(ROUTES, 3);
+  if (!list.length) return -1;
+  if (saved !== null) {
+    const i = (ROUTES.routes || []).findIndex(r => String(r.id) === saved);
+    if (i >= 0) return i;
+  }
+  return (ROUTES.routes || []).indexOf(list[0]);
+}
+
+function initRouteUI() {
+  const sel = $('routesel');
+  if (!sel) return;
+  if (!ROUTES || !(ROUTES.routes || []).length) {
+    sel.innerHTML = '<option>маршруты не загружены</option>';
+    sel.disabled = true;
+    if ($('routeinfo')) $('routeinfo').textContent = 'routes.json не найден';
+    return;
+  }
+  const list = routesInArea(ROUTES, 1);
+  sel.innerHTML = list.map(r =>
+    `<option value="${r.id}">${routeLabel(r)}</option>`).join('');
+  sel.value = String((ROUTES.routes[routeIndex()] || {}).id || '');
+  sel.addEventListener('change', () => {
+    const i = (ROUTES.routes || []).findIndex(r => String(r.id) === sel.value);
+    if (i >= 0) setRoute(i);
+  });
+  setRoute(routeIndex());
+  // ?route=14 или ?route=<id отношения OSM>
+  const qr = QS.get('route');
+  if (qr) {
+    const i = (ROUTES.routes || []).findIndex(r => String(r.id) === qr || String(r.ref) === qr);
+    if (i >= 0) { sel.value = String(ROUTES.routes[i].id); setRoute(i); }
+  }
+}
+
+function setRoute(i) {
+  if (!ROUTES || !(ROUTES.routes || [])[i]) return;
+  ROUTE = ROUTES.routes[i];
+  ROUTE_SESSION = createRouteSession(ROUTE);
+  try { localStorage.setItem(ROUTE_KEY, String(ROUTE.id)); } catch (e) {}
+  buildRouteLine();
+  if ($('routeinfo')) {
+    $('routeinfo').textContent = `${ROUTE.length / 1000 < 10 ? (ROUTE.length / 1000).toFixed(1) : Math.round(ROUTE.length / 1000)} км · ${ROUTE.stops.length} остановок`;
+  }
+  if (PHYS.driving) startRouteFromHere();
+}
+
+function buildRouteLine() {
+  let rg = G.route;
+  if (!rg) rg = group('route');                 // слой, которым управляет галочка «Нитка маршрута»
+  while (rg.children.length) {
+    const c = rg.children.pop();
+    if (c.geometry) c.geometry.dispose();
+  }
+  ROUTE_LINE = null;
+  if (!ROUTE || QS.has('norouteline')) return;
+  const pts = ROUTE.path;
+  const arr = new Float32Array(pts.length * 3);
+  for (let i = 0; i < pts.length; i++) {
+    const [x, y] = pts[i];
+    arr[i * 3] = x;
+    arr[i * 3 + 1] = Y.marks + 0.18 + (TERR ? TERR.height(x, y) : 0);
+    arr[i * 3 + 2] = -y;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+  const mat = new THREE.LineBasicMaterial({ color: '#ff4d4d', transparent: true, opacity: 0.55 });
+  ROUTE_LINE = new THREE.Line(geo, mat);
+  ROUTE_LINE.userData.route = true;
+  ROUTE_LINE.userData.noTerrain = true;   // высоту рельефа уже учли выше
+  ROUTE_LINE.renderOrder = 3;
+  rg.add(ROUTE_LINE);
+}
+
+/** Ставим троллейбус на выбранный маршрут (по кнопке вождения или смене маршрута). */
+function startRouteFromHere() {
+  if (!ROUTE_SESSION) return;
+  const p = ROUTE.path[0], q = ROUTE.path[Math.min(1, ROUTE.path.length - 1)];
+  const heading = Math.atan2(-(q[1] - p[1]), q[0] - p[0]);
+  DRIVE.reset(p[0], -p[1], heading);
+  PHYS.x = DRIVE.x; PHYS.z = DRIVE.z; PHYS.heading = DRIVE.heading; PHYS.speed = 0;
+  ROUTE_SESSION = createRouteSession(ROUTE);
+  ROUTE_SESSION.snap(p[0], p[1]);
+}
+
+/** HUD и события маршрута — вызывается каждый кадр из updateDrive. */
+function updateRouteHud(dt) {
+  if (!ROUTE_SESSION) return;
+  const ev = ROUTE_SESSION.update(PHYS.x, -PHYS.z, PHYS.speed, dt);
+  for (const e of ev) {
+    if (e === 'arrive') { AUDIO.chime('stop'); }
+    else if (e === 'doorsclose') { AUDIO.chime('doors'); }
+    else if (e === 'finish') { AUDIO.chime('finish'); }
+    else if (e === 'offroute') { AUDIO.wireAlarm(); }
+    if (ev.length && QS.get('debug')) console.log('маршрут:', e);
+  }
+  const info = ROUTE_SESSION.nextInfo();
+  const now = $('routenow');
+  if (now) {
+    now.textContent = `№${ROUTE.ref}: ${info.name} · ${info.dist < 1000 ? Math.round(info.dist) + ' м' : (info.dist / 1000).toFixed(1) + ' км'} · остановка ${info.index + 1}/${info.count}`;
+  }
+  const pause = $('routepause');
+  if (pause) {
+    if (ROUTE_SESSION.state.doors > 0) pause.textContent = `🚪 двери открыты · ${ROUTE_SESSION.state.doors.toFixed(0)} с`;
+    else if (ROUTE_SESSION.state.offRoute) pause.textContent = '⚠ сход с маршрута — вернитесь на нитку';
+    else if (ROUTE_SESSION.state.done) pause.textContent = '🏁 маршрут пройден';
+    else pause.textContent = '';
+  }
+}
+
 /* ================================================================ рельеф
  * Высоты SRTM поднимают дороги, дома, провода и деревья по склонам:
  *  - крупные слитые меши (дороги, кварталы, стены) — сдвиг каждой вершины;
@@ -3431,6 +3573,12 @@ async function boot() {
       }
     } catch (e) { /* списка квадрантов может не быть */ }
     initQuadrantUI();          // галочки районов доступны сразу, не ждём сборки сцены
+
+    // маршруты троллейбуса из OSM (без файла интерфейс просто скрыт)
+    try {
+      const rr = await fetch('./routes.json');
+      if (rr.ok) ROUTES = await rr.json();
+    } catch (e) { ROUTES = null; }
     meta = mapData.meta;
 
     $('title').textContent = meta.title || 'Карта';
@@ -3445,6 +3593,7 @@ async function boot() {
     loadEdits();
     buildRoadIndex();          // индекс дорог: нужен для деревьев, машин, остановок
 
+    initRouteUI();
     // рельеф: без terrain.json карта остаётся плоской
     if (!QS.has('flat')) {
       try { TERR = await loadTerrain(); } catch (e) { TERR = null; }
@@ -3509,7 +3658,9 @@ async function boot() {
     if (qp.get('drive')) setTimeout(() => startDrive(), 400);
     buildUserPoles();
     buildUserWires();
-    applyTerrain(); await tick('рельеф');
+    applyTerrain();
+    buildRouteLine();              // нитка маршрута — уже с высотами рельефа
+    await tick('рельеф');
     buildColliders(); await tick('коллайдеры');
     collectEnvMats(); await tick('материалы');
     PRECIP.attach(scene);

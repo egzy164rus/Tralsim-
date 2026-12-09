@@ -97,6 +97,12 @@
   <div id="quadbox" class="quadbox"><span class="k">…</span></div>
 
   <div class="hr"></div>
+  <div class="k">Маршрут троллейбуса</div>
+  <select id="routesel" style="width:100%;background:#1b2129;color:#dbe3ec;border:1px solid #2c3644;border-radius:6px;padding:5px;font:inherit"></select>
+  <div class="row"><span class="k" id="routeinfo">—</span></div>
+  <div class="row"><label><input type="checkbox" id="t-route" checked> Нитка маршрута на карте</label></div>
+
+  <div class="hr"></div>
   <div class="k">Высота зданий</div>
   <input type="range" id="hscale" min="30" max="250" value="100">
   <div class="row"><span class="k">масштаб ×<b id="hsv">1.00</b></span></div>
@@ -152,7 +158,9 @@
 </div>
 
 <div class="panel" id="drivehud" style="display:none; left:50%; transform:translateX(-50%); bottom:22px; width:auto; padding:10px 18px; text-align:center">
-  <div style="font-size:22px; font-weight:700"><b id="drivespeed">0 км/ч</b></div>
+  <div style="font-size:22px; font-weight:700"><b id="drivespeed">0 км/ч</b> <span id="drivewire" style="font-size:13px; color:#7ad19b">⚡ на проводе</span></div>
+  <div id="routenow" style="font-size:15px; margin-top:2px">—</div>
+  <div id="routepause" class="k" style="color:#ffd479; min-height:15px"></div>
   <div class="k" style="margin-top:4px">W / S — газ и тормоз · A / D — руль · Shift — ускорение · Esc — выйти</div>
 </div>
 

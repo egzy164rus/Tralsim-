@@ -81,8 +81,27 @@ check('мьют опускает мастер', A.master.gain.value === 0);
 A.setMuted(false);
 check('мьют снимается', A.master.gain.value > 0.5);
 
+// сигналы остановки и потери провода
+let oscs = 0;
+const origOsc = A.ctx.createOscillator.bind(A.ctx);
+A.ctx.createOscillator = () => { oscs++; return origOsc(); };
+A.chime('stop');
+check('chime(«остановка») даёт два тона', oscs >= 2, `осцилляторов ${oscs}`);
+const n1 = oscs;
+A.chime('doors');
+check('chime(«двери») добавляет тона', oscs > n1, `${n1} → ${oscs}`);
+const n2 = oscs;
+A.wireAlarm();
+check('wireAlarm() создаёт тревожный тон', oscs > n2, `+${oscs - n2}`);
+A.chime('finish');
+check('chime(«маршрут пройден») не падает', oscs > n2 + 1);
+
 A.dispose();
 check('dispose закрывает контекст', A.isStarted() === false);
+const n3 = oscs;
+A.chime('stop');
+A.wireAlarm();
+check('без запущенного контекста сигналы молчат', oscs === n3);
 
 console.log(fail ? `\n${fail} fail` : '\nвсё в порядке');
 process.exit(fail ? 1 : 0);

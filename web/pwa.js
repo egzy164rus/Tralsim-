@@ -60,7 +60,7 @@ export function setupPWA() {
       try { on = (localStorage.getItem('cm_quadrants') || '').split(','); } catch (e) {}
       quadFiles = list.filter(q => on.includes(q.key || q.file)).map(q => './' + q.file);
     } catch (e) {}
-    const urls = ['./map.json', './map_north.json', './terrain.json', './quadrants.json', ...quadFiles]
+    const urls = ['./map.json', './map_north.json', './terrain.json', './quadrants.json', './routes.json', ...quadFiles]
       .concat(list.map((n) => './tex/' + n));
     let done = 0;
     for (const url of urls) {
