@@ -61,10 +61,15 @@ console.log('2. ориентация: нос модели = направлени
   const n0 = new THREE.Vector3(0, 0, -1).applyQuaternion(o0.quaternion);
   t('курс 0 — нос на восток (+X)', near(n0.x, 1, 1e-6) && near(n0.z, 0, 1e-6),
     `(${n0.x.toFixed(3)}, ${n0.z.toFixed(3)})`);
+  // соглашение мира: +X — восток, +Z — юг (в сцене z = −map.y), курс h → вектор (cos h, 0, sin h)
+  const oS = new THREE.Object3D();
+  oS.rotation.y = headingToYaw(Math.PI / 2); // курс π/2 = на юг
+  const nS = new THREE.Vector3(0, 0, -1).applyQuaternion(oS.quaternion);
+  t('курс π/2 — нос на юг (+Z), как у физики', near(nS.z, 1, 1e-6), `(${nS.x.toFixed(3)}, ${nS.z.toFixed(3)})`);
   const oN = new THREE.Object3D();
-  oN.rotation.y = headingToYaw(Math.PI / 2); // курс на север
+  oN.rotation.y = headingToYaw(-Math.PI / 2); // курс −π/2 = на север
   const nN = new THREE.Vector3(0, 0, -1).applyQuaternion(oN.quaternion);
-  t('курс π/2 — нос на север (−Z)', near(nN.z, -1, 1e-6), `(${nN.x.toFixed(3)}, ${nN.z.toFixed(3)})`);
+  t('курс −π/2 — нос на север (−Z)', near(nN.z, -1, 1e-6), `(${nN.x.toFixed(3)}, ${nN.z.toFixed(3)})`);
 }
 
 console.log('3. руль не перевёрнут');

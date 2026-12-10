@@ -92,7 +92,18 @@ function check(name, ok, info) {
   for (let i = 0; i < 40; i++) D2.step(0.05, { gas: true });
   const h0 = D2.heading;
   for (let i = 0; i < 20; i++) D2.step(0.05, { gas: true, left: true });
-  check('руль влево меняет курс', D2.heading > h0 + 0.1, `${(D2.heading - h0).toFixed(2)} рад`);
+  // едем на восток (+X); «влево» для водителя — это север, то есть −Z: курс должен уменьшаться
+  const vecL = { x: Math.cos(D2.heading), z: Math.sin(D2.heading) };
+  check('руль влево уводит влево (на север, −Z)', D2.heading < h0 - 0.1 && vecL.z < -0.1,
+    `курс ${(D2.heading - h0).toFixed(2)} рад, вектор (${vecL.x.toFixed(2)}, ${vecL.z.toFixed(2)})`);
+
+  const D3 = createDrive();
+  D3.reset(0, 0, 0);
+  for (let i = 0; i < 40; i++) D3.step(0.05, { gas: true });
+  for (let i = 0; i < 20; i++) D3.step(0.05, { gas: true, right: true });
+  const vecR = { x: Math.cos(D3.heading), z: Math.sin(D3.heading) };
+  check('руль вправо уводит вправо (на юг, +Z)', vecR.z > 0.1,
+    `вектор (${vecR.x.toFixed(2)}, ${vecR.z.toFixed(2)})`);
 
   // стена: бокс 40×4 м поперёк курса
   const W = createDrive();
@@ -184,7 +195,8 @@ if (badSpots.length) {
     if (dist < 6) { reached = idx; idx++; continue; }
     const want = Math.atan2(dz, dx);
     let d = ((want - R.heading + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
-    R.step(0.05, { gas: R.speed < 9, brake: R.speed > 12, left: d > 0.05, right: d < -0.05 });
+    // рост курса = поворот вправо, поэтому «влево» нужно при отрицательной ошибке курса
+    R.step(0.05, { gas: R.speed < 9, brake: R.speed > 12, left: d < -0.05, right: d > 0.05 });
   }
   check('длинный троллейбус проезжает самую длинную нитку (≈' + Math.round(bestLen) + ' м)',
     reached >= p.length - 2, `пройдено ${reached} из ${p.length - 1} узлов`);

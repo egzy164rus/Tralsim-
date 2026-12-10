@@ -6,7 +6,7 @@
      подхватывались сразу, как только появился интернет.
    Чтобы сбросить кэш после обновления файлов — поменяйте VERSION. */
 
-const VERSION = 'chelyabinsk-3d-v9';
+const VERSION = 'chelyabinsk-3d-v10';
 const SHELL = [
   './',
   './index.html',

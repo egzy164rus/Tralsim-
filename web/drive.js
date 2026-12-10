@@ -175,12 +175,15 @@ export function createDrive(opts = {}) {
     D.speed = Math.max(D.vrev, Math.min(vmax, D.speed));
     if (Math.abs(D.speed) < 0.05) D.speed = 0;
 
-    // руль: аналоговый вход (input.steer, −1…1) или клавиши; на малой скорости чувствительность ниже
+    /* Руль: аналоговый вход (input.steer, −1…1, положительный — влево) или клавиши.
+     * Мир: +X — восток, +Z — юг, курс h даёт вектор движения (cos h, 0, sin h).
+     * При таком соглашении рост курса — это поворот ВПРАВО, поэтому «влево» его уменьшает.
+     * Раньше стоял «+=» — и руль работал наоборот: жмёшь влево, машину ведёт вправо. */
     const analog = (input && typeof input.steer === 'number') ? input.steer : null;
     const steer = analog !== null ? analog : ((left ? 1 : 0) - (right ? 1 : 0));
     if (Math.abs(steer) > 0.02 && Math.abs(D.speed) > 0.2) {
       const rate = D.steerRate * Math.min(1, Math.abs(D.speed) / 8);
-      D.heading += steer * rate * dt * Math.sign(D.speed);
+      D.heading -= steer * rate * dt * Math.sign(D.speed);
     }
     D.steerVis = steer;                     // для наглядного поворота колёс
 

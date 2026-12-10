@@ -9,10 +9,16 @@
  * можно было тестировать в Node без DOM и WebGL.
  */
 
+/* Соглашение о курсе (одно на всю игру, иначе троллейбус ехал «задом наперёд»):
+ *   физика (web/drive.js) двигает машину по мировому вектору (cos h, 0, sin h);
+ *   у модели нос — локальный −Z.
+ * Значит поворот по Y должен переводить (0,0,−1) ровно в (cos h, 0, sin h):
+ *   x' = −sin θ = cos h,  z' = −cos θ = sin h  →  θ = atan2(−cos h, −sin h).
+ * Раньше во втором аргументе стоял +sin h — модель смотрела на 180° мимо хода. */
+
 /** Курс из физики (0 — на восток, дальше против часовой) → yaw модели с носом в −Z. */
 export function headingToYaw(heading) {
-  // нужный мировой вектор: (cos h, 0, −sin h); у модели нос — локальный −Z
-  return Math.atan2(-Math.cos(heading), Math.sin(heading));
+  return Math.atan2(-Math.cos(heading), -Math.sin(heading));
 }
 
 /** Угол поворота колеса вокруг своей оси за кадр (радианы). Знак: вперёд — минус. */
@@ -30,7 +36,7 @@ export function steerAngle(uiSteer, maxDeg = 28) {
 
 /** Быстрая проверка: куда смотрит нос модели при данном курсе (для тестов и отладки). */
 export function noseDirection(heading) {
-  return { x: Math.cos(heading), z: -Math.sin(heading) };
+  return { x: Math.cos(heading), z: Math.sin(heading) };
 }
 
 /** Габариты корпуса без штанг, дворников и лучей фар (они торчат вверх и назад). */

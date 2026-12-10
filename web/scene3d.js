@@ -658,11 +658,21 @@ function buildGround() {
   gm.userData.groundBase = gt;
   flatMats.push(gm);
 
-  /* Земля строится двумя плитами.
-   * Раньше была одна на 30 км с шагом 125 м: на склонах её треугольники уходили выше
-   * дорог на 1–7 м и «трава прорастала» прямо на асфальте. Теперь внутренняя плита
-   * повторяет сетку высот с шагом 30 м (ошибка ≤ 0,35 м при зазоре слоя дороги 0,78 м), а дальний
-   * план за краем данных остаётся крупным — там важно только, чтобы не было дырки до горизонта.
+  /* Земля: внутренняя плита ровно по сетке высот + кольцо дальнего плана вокруг неё.
+   *
+   * История ошибок. Сначала плита на 30 км с шагом 125 м — её треугольники уходили
+   * выше дорог на 1–7 м, «трава прорастала» на асфальте. Потом сделали плиту с шагом
+   * 30 м, но она стояла со сдвигом фазы относительно сетки высот и грубым
+   * билинейным сглаживанием: в складках рельефа она снова оказывалась выше дорог
+   * (замер на старте маршрута №14: асфальт −12,86 м, трава −11,67 м — троллейбус
+   * стоял «в траве», асфальта не было видно). И вдобавок вторая плита 40×40 км
+   * с шагом 555 м лежала прямо под городом и в холмах поднималась выше асфальта
+   * на десятки метров.
+   *
+   * Теперь: узлы плиты совпадают с узлами сетки высот один в один, поверхность
+   * считается той же кусочно-плоской функцией, что и все остальные слои
+   * (terrain.js → height), поэтому трава всегда ровно на 0,78 м ниже асфальта.
+   * Дальний план — только кольцо за краем данных: под городом его больше нет.
    */
   const put = (w, h, sx, sy, cx, cy, drop) => {
     const geo = new THREE.PlaneGeometry(w, h, sx, sy);
@@ -677,17 +687,74 @@ function buildGround() {
 
   const far = 40000;
   if (TERR && TERR.ready) {
-    // границы данных высот в мировых координатах: плита повторяет их один в один
+    // границы данных высот в мировых координатах: узлы плиты = узлы сетки высот
     const x0 = TERR.origin[0], y0 = TERR.origin[1];
     const x1 = x0 + (TERR.nx - 1) * TERR.step, y1 = y0 + (TERR.ny - 1) * TERR.step;
-    const w = x1 - x0 + 2 * TERR.step, h = y1 - y0 + 2 * TERR.step;
     const cx = (x0 + x1) / 2, cz = -(y0 + y1) / 2;
-    const sx = Math.max(1, Math.round(w / TERR.step)), sy = Math.max(1, Math.round(h / TERR.step));
-    put(w, h, sx, sy, cx, cz, 0);                 // внутренняя плита, шаг ≈ 30 м
-    put(far, far, 72, 72, 0, 0, -0.35);           // дальний план, чуть ниже
+    put(x1 - x0, y1 - y0, TERR.nx - 1, TERR.ny - 1, cx, cz, 0);
+    buildFarRing(g, gm, x0, y0, x1, y1, far / 2, -0.35);
   } else {
     put(far, far, 240, 240, 0, 0, 0);
   }
+}
+
+/** Кольцо земли за краем данных высот (вместо второй плиты под городом).
+ *  Внутренний край идёт точно по краю плиты (те же узлы), наружу — 3 полосы:
+ *  далеко от игрока важна только беспрерывность до горизонта.
+ *  Координаты карты: x0…x1, y0…y1 — данные; снаружи до ±edge.
+ */
+function buildFarRing(g, mat, x0, y0, x1, y1, edge, drop) {
+  const xmin = Math.min(x0 - edge, x0) - 0, xmax = x1 + edge;
+  const ymin = y0 - edge, ymax = y1 + edge;
+  const bands = [0, 0.06, 0.25, 1];
+  const xNodes = Math.max(8, Math.min(TERR.nx - 1, 160));
+  const yNodes = Math.max(8, Math.min(TERR.ny - 1, 160));
+  /* полоса между двумя отрезками (в координатах карты) */
+  const strip = (ax, ay, bx, by, a2x, a2y, b2x, b2y, n, inner) => {
+    const pos = [];
+    const idx = [];
+    for (let f = 0; f < bands.length; f++) {
+      /* у внутреннего края — все узлы, у внешнего хватает редкой сетки */
+      const k = f === 0 ? n : Math.max(2, Math.min(n, 24));
+      for (let i = 0; i <= k; i++) {
+        const t = i / k;
+        const ix = ax + (bx - ax) * t, iy = ay + (by - ay) * t;
+        const ox = a2x + (b2x - a2x) * t, oy = a2y + (b2y - a2y) * t;
+        const w = bands[f];
+        const x = ix + (ox - ix) * w, y = iy + (oy - iy) * w;
+        pos.push(x, 0, -y);
+      }
+    }
+    /* индексы: полосы разной плотности соединяем «лестницей» */
+    let off = 0;
+    const counts = bands.map((_, f) => (f === 0 ? n : Math.max(2, Math.min(n, 24))));
+    for (let f = 0; f + 1 < bands.length; f++) {
+      const ka = counts[f], kb = counts[f + 1];
+      for (let i = 0; i < ka; i++) {
+        const i0 = i / ka, i1 = (i + 1) / ka;
+        /* соответствующие узлы внешней полосы */
+        const j0 = Math.round(i0 * kb), j1 = Math.round(i1 * kb);
+        const a = off + i, b = off + i + 1;
+        const c = off + counts[f] + 1 + j0, d = off + counts[f] + 1 + j1;
+        idx.push(a, b, d, a, d, c);
+      }
+      off += counts[f] + 1;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    const m = new THREE.Mesh(geo, mat);
+    m.position.y = drop;
+    m.receiveShadow = true;
+    g.add(m);
+    return m;
+  };
+  /* север и юг — по x-узлам плиты (точно в край), запад и восток — по y-узлам */
+  strip(x0, y1, x1, y1, xmin, ymax, xmax, ymax, xNodes);
+  strip(x0, y0, x1, y0, xmin, ymin, xmax, ymin, xNodes);
+  strip(x0, y0, x0, y1, xmin, ymin, xmin, ymax, yNodes);
+  strip(x1, y0, x1, y1, xmax, ymin, xmax, ymax, yNodes);
 }
 
 function buildAreas() {
@@ -2778,7 +2845,7 @@ function updateDrive(dt) {
   bus.position.set(PHYS.x, Y.road + 0.02 + groundY + lift, PHYS.z);
   // модель смотрит носом в −Z, процедурный корпус — в +Z: формулы разные, чтобы не «отзеркалить» ход
   if (RIG) bus.rotation.y = headingToYaw(PHYS.heading);
-  else bus.rotation.y = -PHYS.heading + Math.PI / 2;
+  else bus.rotation.y = -PHYS.heading;          // корпус-заглушка: длина по оси X
 
   if (RIG) {
     RIG.setSpeed(PHYS.speed);
@@ -2799,7 +2866,7 @@ function updateDrive(dt) {
     camera.position.lerp(_camPos, Math.min(1, dt * 9));
     camera.quaternion.slerp(_camQuat, Math.min(1, dt * 9));
     controls.target.set(_camPos.x + Math.cos(PHYS.heading) * 6, _camPos.y - 0.3,
-                        _camPos.z - Math.sin(PHYS.heading) * 6);
+                        _camPos.z + Math.sin(PHYS.heading) * 6);
   } else {
     // камера «из-за кабины»: ближе и ниже прежней, чтобы дорога была видна, а не крыша
     if (camera.near !== 3.0) { camera.near = 3.0; camera.updateProjectionMatrix(); }

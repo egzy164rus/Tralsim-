@@ -149,5 +149,50 @@ console.log('8. перенос сцены (тот же код, что в бра�
     JSON.stringify(st));
 }
 
+console.log('8. плита земли совпадает с поверхностью дорог (трава не вылезает на асфальт)');
+{
+  /* Дороги, тротуары и разметка раскладываются по height(), а земля — это плита
+   * PlaneGeometry с узлами ровно в узлах сетки высот. Если плита нарезана иначе
+   * (сдвиг фазы или билинейное сглаживание), в складках рельефа её треугольники
+   * уходят выше асфальта — замер на старте маршрута №14 давал +1,19 м травы над
+   * дорогой. Тест проверяет, что внутри ячейки плита и height() — одна плоскость. */
+  const mat = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+  const rc = new THREE.Raycaster();
+  let worst = 0, probes = 0, cells = 0;
+  for (let k = 0; k < 120; k++) {
+    const i = 1 + ((k * 37) % (doc.nx - 3)), j = 1 + ((k * 53) % (doc.ny - 3));
+    const X0 = doc.origin[0] + i * doc.step, Y0 = doc.origin[1] + j * doc.step;
+    const geo = new THREE.PlaneGeometry(doc.step, doc.step, 1, 1);
+    geo.rotateX(-Math.PI / 2);
+    geo.translate(X0 + doc.step / 2, 0, -(Y0 + doc.step / 2));
+    const pos = geo.attributes.position, arr = pos.array;
+    for (let q = 0; q < pos.count; q++) arr[q * 3 + 1] = T.heightWorld(arr[q * 3], arr[q * 3 + 2]);
+    pos.needsUpdate = true;
+    const m = new THREE.Mesh(geo, mat);
+    m.updateMatrixWorld(true);
+    for (let a = 1; a < 6; a++) {
+      for (let b = 1; b < 6; b++) {
+        const gx = X0 + doc.step * a / 6, gy = Y0 + doc.step * b / 6;
+        const h = T.height(gx, gy);
+        rc.set(new THREE.Vector3(gx, h + 200, -gy), new THREE.Vector3(0, -1, 0));
+        const hit = rc.intersectObject(m, false)[0];
+        if (!hit) continue;
+        worst = Math.max(worst, Math.abs(hit.point.y - h));
+        probes++;
+      }
+    }
+    cells++;
+  }
+  t('плита и height() — одна поверхность', worst < 1e-3,
+    `${cells} ячеек, ${probes} точек, макс расхождение ${worst.toExponential(1)} м`);
+
+  /* зазор слоёв: земля (landuse) 0,12 → тротуар 0,62 → бордюр 0,86 → дорога 0,78.
+     Асфальт должен быть выше травы минимум на плиту+запас */
+  const src = fs.readFileSync(new URL('../web/scene3d.js', import.meta.url), 'utf8');
+  t('есть кольцо дальнего плана', /function buildFarRing/.test(src) && /buildFarRing\(g, gm/.test(src));
+  t('грубой плиты под городом больше нет', !/put\(far, far, 72, 72, 0, 0, -0\.35\)/.test(src));
+  t('узлы плиты = узлы сетки высот', /put\(x1 - x0, y1 - y0, TERR\.nx - 1, TERR\.ny - 1/.test(src));
+}
+
 console.log(`\n${fail ? '✘' : '✔'} рельеф: ${ok} ok, ${fail} fail`);
 process.exit(fail ? 1 : 0);
