@@ -182,7 +182,9 @@ console.log('8. связка со сценой и разметкой');
   t('состояние троллейбуса уходит в рейс', /TRIP\.update\(dt, \{/.test(scene) && /collision: hitsNow > _lastHits/.test(scene));
   t('пропуск остановки доходит до штрафа', /skippedStop/.test(scene) && fs.readFileSync(new URL('../web/route.js', import.meta.url), 'utf8').includes("events.push('skip')"));
   t('в разметке есть блок карьеры', html.includes('id="career"') && html.includes('id="careerstats"'));
-  t('в разметке есть приборная панель', html.includes('id="dash"') && html.includes('id="dashspeed"'));
+  // приборка теперь одна общая плашка HUD: скорость, провод, расписание, карьера
+  t('в разметке есть приборная панель', html.includes('id="drivehud"') && html.includes('id="drivespeed"') &&
+    html.includes('id="dashflags"') && !html.includes('id="dashspeed"'));
   t('в разметке есть итоги смены', html.includes('id="tripsum"') && html.includes('id="tripsum-body"'));
   t('модели закрыты по классу в списке', /isModelUnlocked\(CAREER \|\| \{ xp: 0 \}, m\.file\)/.test(scene));
   t('клавиши света и дворников', /KeyL/.test(scene) && /KeyP/.test(scene));

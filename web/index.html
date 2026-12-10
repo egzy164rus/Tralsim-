@@ -22,9 +22,45 @@
   canvas{ display:block; }
   #drivehud.hit{ border-color:#e2453c; box-shadow:0 0 0 2px rgba(226,69,60,.45) inset; }
   #drivehud.hit b{ color:#ff6b60; }
+  /* HUD вождения: одна компактная плашка сверху, шоссе не перекрывает */
+  #drivehud{ left:50%; top:12px; transform:translateX(-50%); width:min(560px, calc(100vw - 32px));
+             padding:9px 14px 10px; text-align:center; z-index:30; }
+  #drivehud .dh-top{ display:flex; align-items:baseline; justify-content:center; gap:10px; flex-wrap:wrap; }
+  #drivehud .dh-speed{ font-size:24px; font-weight:700; line-height:1.05; }
+  #drivehud .dh-speed span{ font-size:11px; font-weight:500; color:var(--dim); }
+  #routepause{ min-height:0; font-size:12px; }
+  #routepause:empty{ display:none; }
+  #dashtext{ font-size:12.5px; color:#ffd479; }
+  #dashtext:empty{ display:none; }
+  /* кнопка «панель» и режим вождения */
+  #panelbtn{ position:fixed; left:14px; top:14px; z-index:41; display:none; align-items:center; gap:7px;
+             padding:8px 12px; border-radius:10px; border:1px solid var(--line); background:var(--panel);
+             color:var(--txt); font:13px/1 inherit; cursor:pointer; backdrop-filter:blur(14px); }
+  body.drive #panelbtn{ display:flex; }
+  body.drive #leftcol{ display:none; }
+  body.drive.panel-open #leftcol{ display:flex; }
+  body.drive #hint{ display:none; }
+  body.drive #hud{ margin-top:44px; }
+  /* за рулём панель не залезает под руль и педали */
+  body.drive #leftcol{ bottom:152px; }
+  body.panel-collapsed #leftcol, body.panel-collapsed #career{ display:none; }
+  body.panel-collapsed #panelbtn{ display:flex; }
+  @media (max-width:760px){
+    #leftcol{ width:calc(100vw - 28px); bottom:auto; max-height:calc(100vh - 120px); }
+    #drivehud{ top:8px; padding:7px 10px 8px; }
+    #drivehud .dh-speed{ font-size:19px; }
+    #compass, #scale{ display:none; }
+  }
   .panel{ position:fixed; background:var(--panel); border:1px solid var(--line);
           border-radius:12px; backdrop-filter:blur(14px); box-shadow:0 12px 32px rgba(0,0,0,.45); }
-  #hud{ left:14px; top:14px; width:282px; padding:14px; max-height:calc(100vh - 100px); overflow-y:auto; }
+  /* левая колонка: панель слоёв и карьера стоят друг под другом и не наезжают */
+  #leftcol{ position:fixed; left:14px; top:14px; bottom:14px; width:290px; z-index:20;
+            display:flex; flex-direction:column; gap:10px; pointer-events:none; }
+  #leftcol > *{ pointer-events:auto; position:relative; left:auto; right:auto; top:auto; bottom:auto;
+                width:100%; flex:0 0 auto; }
+  #leftcol > #hud{ flex:1 1 auto; min-height:0; }
+  #hud{ position:relative; left:auto; top:auto; width:100%; padding:14px; flex:1 1 auto;
+        min-height:0; overflow-y:auto; }
   #hud::-webkit-scrollbar{ width:6px; } #hud::-webkit-scrollbar-thumb{ background:rgba(255,255,255,.15); border-radius:3px; }
   #hud h1{ margin:0 0 2px; font-size:15px; letter-spacing:.2px; }
   #hud .sub{ color:var(--dim); font-size:11px; margin-bottom:10px; }
@@ -52,7 +88,9 @@
   #stats{ right:14px; top:14px; padding:10px 12px; font-size:11.5px; color:var(--dim); text-align:right; }
   #stats b{ color:var(--txt); font-weight:600; }
   #hint{ left:50%; transform:translateX(-50%); bottom:14px; padding:8px 14px; font-size:11.5px;
-         color:var(--dim); white-space:nowrap; }
+         color:var(--dim); white-space:nowrap; max-width:calc(100vw - 32px); overflow:hidden;
+         text-overflow:ellipsis; transition:opacity .4s; }
+  #hint.fade{ opacity:0; pointer-events:none; }
   #hint span{ color:var(--txt); }
   #compass{ right:14px; bottom:14px; width:64px; height:64px; border-radius:50%; display:grid; place-items:center; }
   #compass svg{ width:44px; height:44px; }
@@ -71,6 +109,9 @@
 <body>
 <div id="app"></div>
 
+<button id="panelbtn" title="Показать/скрыть панель слоёв"><span style="font-size:15px">☰</span> Панель</button>
+
+<div id="leftcol">
 <div class="panel" id="hud">
   <h1 id="title">Загрузка…</h1>
   <div class="sub" id="subtitle">данные OpenStreetMap</div>
@@ -166,16 +207,9 @@
   <div class="k" id="offprog" style="margin-top:4px"></div>
 </div>
 
-<div class="panel" id="drivehud" style="display:none; left:50%; transform:translateX(-50%); bottom:22px; width:auto; padding:10px 18px; text-align:center">
-  <div style="font-size:22px; font-weight:700"><b id="drivespeed">0 км/ч</b> <span id="drivewire" style="font-size:13px; color:#7ad19b">⚡ на проводе</span></div>
-  <div id="routenow" style="font-size:15px; margin-top:2px">—</div>
-  <div id="routepause" class="k" style="color:#ffd479; min-height:15px"></div>
-  <div class="k" style="margin-top:4px">W / S — газ и тормоз · A / D — руль · Shift — ускорение · Esc — выйти</div>
-</div>
-
-
-<div class="panel" id="career" style="left:18px; top:auto; bottom:210px; width:236px">
-  <div class="k" style="margin-bottom:4px">Карьера</div>
+<div class="panel" id="career">
+  <div class="k" style="margin:0 0 2px">Карьера</div>
+  <div class="k" id="careerstat" style="margin-bottom:3px">—</div>
   <div id="careerline" style="font-size:13px">—</div>
   <div style="height:6px;background:#1b2129;border-radius:3px;overflow:hidden;margin:6px 0">
     <i id="careerbar" style="display:block;height:100%;width:0%;background:linear-gradient(90deg,#4a89dc,#7ad19b)"></i>
@@ -183,13 +217,17 @@
   <div class="k" id="careerstats">—</div>
   <div class="row" style="margin-top:6px"><button id="shifts" style="width:100%">Начать смену (вождение)</button></div>
 </div>
+</div><!-- /leftcol -->
 
-<div class="panel" id="dash" style="display:none; left:50%; transform:translateX(-50%); bottom:152px; width:auto; max-width:calc(100vw - 340px); padding:10px 16px; text-align:center">
-  <div style="font-size:26px;font-weight:700;line-height:1"><b id="dashspeed">0</b> <span class="k">км/ч</span></div>
-  <div id="dashroute" style="font-size:13px;margin-top:2px">—</div>
-  <div id="dashnext" style="font-size:15px;margin-top:2px">—</div>
-  <div id="dashflags" class="k" style="margin-top:3px">—</div>
-  <div id="dashtext" style="font-size:13px;color:#ffd479;margin-top:3px;min-height:16px"></div>
+<div class="panel" id="drivehud" style="display:none">
+  <div class="dh-top">
+    <span class="dh-speed"><b id="drivespeed">0</b> <span>км/ч</span></span>
+    <span id="drivewire" style="font-size:12px;color:#7ad19b">⚡ на проводе</span>
+    <span id="dashflags" class="k">—</span>
+  </div>
+  <div id="routenow" style="font-size:13.5px;margin-top:3px">—</div>
+  <div id="routepause" class="k" style="color:#ffd479"></div>
+  <div id="dashtext"></div>
 </div>
 
 <div class="panel" id="tripsum" style="display:none; left:50%; top:50%; transform:translate(-50%,-50%); width:300px; text-align:left">
@@ -209,7 +247,7 @@
   <svg viewBox="0 0 48 48"><g><path d="M24 6 L29 26 L24 22 L19 26 Z" fill="#ffb454"/><path d="M24 42 L19 26 L24 30 L29 26 Z" fill="#6b7885"/><text x="24" y="4.5" font-size="7" fill="#93a1b0" text-anchor="middle">С</text></g></svg>
 </div>
 
-<div class="panel" id="hint"><span>WASD</span> — движение · <span>мышь</span> — обзор · <span>колесо</span> — зум · <span>Shift</span> — ускорение · <span>клик</span> — дом · <span>ПКМ</span> — обзор · инструменты: удалить / дорога / столб / провод</div>
+<div class="panel" id="hint"><span>WASD</span> — движение · <span>мышь</span> — обзор · <span>колесо</span> — зум · <span>клик</span> — дом</div>
 
 <div id="loading"><div class="box">
   <div style="font-size:14px;margin-bottom:4px">Собираю район</div>

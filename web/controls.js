@@ -93,8 +93,7 @@ export function createDrivePad(host = document.body) {
       <button class="pedal brake" data-pedal="brake" aria-label="тормоз"><span>ТОРМОЗ</span></button>
       <button class="pedal gas" data-pedal="gas" aria-label="газ"><span>ГАЗ</span></button>
     </div>
-    <div class="wheelbox">${WHEEL_SVG}</div>
-    <div class="hint">W/S или педали · A/D или руль · C — вид из кабины · Esc — выйти</div>`;
+    <div class="wheelbox">${WHEEL_SVG}</div>`;
   host.appendChild(root);
 
   const input = { gas: 0, brake: 0, steer: 0 };

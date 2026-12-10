@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { polePlacement, MIN_OFFSET } from '../web/poles.js';
 import { quadrantsForRoute, coveredPart, routeBBox } from '../web/quadrants.js';
+import { pickStart } from '../web/start.js';
 
 const ROOT = new URL('..', import.meta.url).pathname;
 const read = (f) => JSON.parse(fs.readFileSync(path.join(ROOT, f), 'utf8'));
@@ -217,8 +218,35 @@ console.log('4. старт рейса — на дороге');
   t('старт находится в начале нитки (не дальше 5 % пути)', late.length === 0,
     late.map(r => '№' + r.ref + ' ' + r.from + ' → ' + r.to + ' (точка ' + found[routes.routes.indexOf(r)] + ')').join('; ')
     || 'все с первой-второй точки');
-  // и проверяем, что сцена умеет сдвигать старт к первой точке с дорогой
-  t('сцена ставит машину на точку с дорогой', /rd\.d <= rd\.w \/ 2 \+ 3\.0/.test(scene));
+  // сцена берёт старт из web/start.js (правило: широкая дорога + вдоль неё + правая полоса)
+  t('сцена берёт старт из web/start.js', /planStart\(ROUTE\.path/.test(scene));
+  const starts = routes.routes.map((r) => pickStart(r.path, (x, y) => {
+    // «дорога» для правила старта: ищем отрезок с нормалью и шириной
+    let best = null;
+    for (const { m, dx, dy } of shifted) {
+      for (const rd of (m.roads || [])) {
+        if (rd.t || !rd.p) continue;
+        for (let i = 0; i + 1 < rd.p.length; i++) {
+          const ax = rd.p[i][0] + dx, ay = rd.p[i][1] + dy;
+          const bx = rd.p[i + 1][0] + dx, by = rd.p[i + 1][1] + dy;
+          const vx = bx - ax, vy = by - ay, L2 = vx * vx + vy * vy || 1;
+          let u = ((x - ax) * vx + (y - ay) * vy) / L2;
+          u = Math.max(0, Math.min(1, u));
+          const px = ax + vx * u, py = ay + vy * u;
+          const d = Math.hypot(x - px, y - py);
+          if (!best || d < best.d) {
+            const L = Math.sqrt(L2) || 1;
+            best = { d, w: rd.w || 6, px, py, ux: vx / L, uy: vy / L };
+          }
+        }
+      }
+    }
+    return best;
+  }));
+  const offRoad = starts.filter((st) => !st || nearRoad(st.x, st.y) > 8);
+  t('старт каждого маршрута — на проезжей части', offRoad.length === 0,
+    offRoad.length ? offRoad.map((st) => (st ? Math.round(nearRoad(st.x, st.y)) + ' м' : 'нет')).join('; ')
+                   : 'все 20 на асфальте');
 }
 
 console.log(`\n${fail ? '✘' : '✔'} карта: ${ok} ok, ${fail} fail`);

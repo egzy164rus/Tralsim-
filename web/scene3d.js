@@ -14,6 +14,7 @@ import { createSpeech, createAnnouncer } from './announcer.js';
 import { createAiTrolley } from './ai_trolley.js';
 import { quadrantsForRoute, coveredPart, routeBBox } from './quadrants.js';
 import { polePlacement } from './poles.js';
+import { planStart } from './start.js';
 import { createSchedule, scheduleDelta, punctualityStatus, STATUS_TEXT, formatDelta, formatClock, nextDepartures } from './schedule.js';
 import { boardLines, makeBoardTexture } from './stopsign.js';
 import { createWinterService, winterSummary, ICE_GRIP, TRUCK_SPEED } from './winter.js';
@@ -2685,6 +2686,10 @@ function startDrive() {
   loadPlayerModel();                       // GLB вместо процедурного корпуса (если есть)
   controls.enabled = false;
   if (QS.get('debug')) console.log('вождение: старт', Math.round(PHYS.x), Math.round(PHYS.z), 'коллайдеров', PHYS.count);
+  document.body.classList.add('drive');
+  document.body.classList.remove('panel-open');
+  // за рулём убираем с экрана лишнее: названия улиц, подсказки, панель слоёв
+  for (const name of ['labels']) if (G[name]) { G[name].userData.wasVisible = G[name].visible; G[name].visible = false; }
   const hud = $('drivehud');
   if (hud) hud.style.display = 'block';
   const btn = $('drive');
@@ -2698,8 +2703,8 @@ function stopDrive() {
   if (TRIP) endShift();
   clearAiTrolleys();
   PHYS.driving = false;
-  const dash = $('dash');
-  if (dash) dash.style.display = 'none';
+  document.body.classList.remove('drive', 'panel-open', 'cabin');
+  for (const name of ['labels']) if (G[name] && G[name].userData.wasVisible) G[name].visible = true;
   CABIN = false;
   if (PAD) { PAD.reset(); PAD.setVisible(false); }
   if (RIG) { RIG.setDoors(false); RIG.setBrake(false); RIG.setOnWire(true); }
@@ -2756,6 +2761,7 @@ function updateDrive(dt) {
 
   const hitsBefore = DRIVE.hits;
   const st = DRIVE.step(dt, input);
+  DBG.dt = dt; DBG.frames++; DBG.gas = !!input.gas; DBG.driveSpeed = DRIVE.speed;
   AUDIO.setSpeed(st.speed, true);
   AUDIO.setBrake(!!input.brake && Math.abs(st.speed) > 0.3);
   PHYS.x = st.x; PHYS.z = st.z; PHYS.speed = st.speed; PHYS.heading = DRIVE.heading;
@@ -2790,13 +2796,15 @@ function updateDrive(dt) {
     controls.target.set(_camPos.x + Math.cos(PHYS.heading) * 6, _camPos.y - 0.3,
                         _camPos.z - Math.sin(PHYS.heading) * 6);
   } else {
-    // камера «из-за кабины»
+    // камера «из-за кабины»: ближе и ниже прежней, чтобы дорога была видна, а не крыша
     if (camera.near !== 3.0) { camera.near = 3.0; camera.updateProjectionMatrix(); }
-    const camDist = RIG ? 21 : 19, camH = 8.5;
+    const camDist = CAM_DIST, camH = CAM_HEIGHT;
     const tx = PHYS.x - Math.cos(PHYS.heading) * camDist;
     const tz = PHYS.z - Math.sin(PHYS.heading) * camDist;
     const camGround = TERR ? TERR.heightWorld(tx, tz) : 0;
-    camera.position.lerp(new THREE.Vector3(tx, camH + camGround, tz), Math.min(1, dt * 3.2));
+    const want = new THREE.Vector3(tx, camH + camGround, tz);
+    if (CAM_SNAP) { camera.position.copy(want); CAM_SNAP = false; }
+    else camera.position.lerp(want, Math.min(1, dt * 3.6));
     const look = new THREE.Vector3(PHYS.x + Math.cos(PHYS.heading) * 7, 2.6 + groundY,
                                    PHYS.z + Math.sin(PHYS.heading) * 7);
     camera.lookAt(look);
@@ -2804,7 +2812,7 @@ function updateDrive(dt) {
   }
 
   const sp = $('drivespeed');
-  if (sp) sp.textContent = Math.round(Math.abs(PHYS.speed) * 3.6) + ' км/ч';
+  if (sp) sp.textContent = Math.round(Math.abs(PHYS.speed) * 3.6);
   const wq = $('drivewire');
   if (wq) {
     wq.textContent = onWire ? '⚡ на проводе' : '⚠ нет провода';
@@ -2830,8 +2838,8 @@ function updateDrive(dt) {
       finished: ROUTE_SESSION.state.done,
     });
     _lastHits = hitsNow;
-    updateDash();
-  } else if (CABIN) updateDash();
+  }
+  updateDash();
 }
 
 /* ================================================================ названия улиц */
@@ -3257,6 +3265,19 @@ function wireUI() {
       for (const n of names) if (G[n]) G[n].visible = el.checked;
     });
   }
+  const pb = $('panelbtn');
+  if (pb) pb.addEventListener('click', () => {
+    if (PHYS.driving) document.body.classList.toggle('panel-open');
+    else document.body.classList.toggle('panel-collapsed');
+  });
+
+  // нижняя подсказка гаснет сама, чтобы не мешать
+  const hint = $('hint');
+  if (hint) {
+    hint.addEventListener('click', () => hint.classList.add('fade'));
+    setTimeout(() => hint.classList.add('fade'), 14000);
+  }
+
   const snd = $('snd');
   if (snd) {
     const paint = () => { snd.textContent = AUDIO.muted ? 'Звук: выкл' : 'Звук: вкл'; };
@@ -3582,6 +3603,10 @@ let WINTER = null;                    // зимняя уборка (разбра
 let GRITTER = null;                   // его машина
 let PILE_DATA = null;                 // сугробы + их InstancedMesh (для уборки)
 let GRIP_CUR = 1;                     // текущее сцепление (плавно к целевому)
+const DBG = { dt: 0, frames: 0, gas: false, driveSpeed: 0 };
+let CAM_SNAP = false;                 // поставить камеру за машиной без плавного подлёта
+let CAM_DIST = 16;                    // м: камера за кормой
+let CAM_HEIGHT = 6.2;                 // м: высота камеры
 let BOARD_MIN = -1;                   // последняя минута, на которую перерисованы табло
 const _camPos = new THREE.Vector3();
 const _camQuat = new THREE.Quaternion();
@@ -3766,6 +3791,8 @@ function updateCareerUI() {
     const next = line.nextXp ? `до следующего ${line.nextXp - line.xp} xp` : 'максимальный класс';
     st.textContent = `рейсов ${line.trips} · рекорд ${line.best} ₽ · ${next}`;
   }
+  const cs = $('careerstat');
+  if (cs) cs.textContent = `${line.rank} · ${line.money} ₽ · рейсов ${line.trips}`;
   const btn = $('shifts');
   if (btn) {
     if (!PHYS.driving) btn.textContent = 'Начать смену (вождение)';
@@ -3777,7 +3804,10 @@ function updateCareerUI() {
 function startShift() {
   if (!ROUTE) { flash('Сначала выберите маршрут в панели'); return; }
   TRIP = createTrip(ROUTE, CAREER);
-  TRIP_CLOCK = SCHEDULE ? SCHEDULE.start : 5 * 3600 + 30 * 60;
+  // часы смены ставим «по расписанию» на ту точку нитки, откуда начинаем:
+  // иначе HUD сразу показывает опоздание на весь уже пройденный участок маршрута
+  const s0 = ROUTE_SESSION ? ROUTE_SESSION.state.s : 0;
+  TRIP_CLOCK = SCHEDULE ? SCHEDULE.timeAt(s0) : 5 * 3600 + 30 * 60;
   if (STOP_INFO.length) refreshStopBoards();
   ANNOUNCER.emit('start', { ref: ROUTE.ref, name: (ROUTE_SESSION && ROUTE_SESSION.route.stops[0] || {}).n });
   updateCareerUI();
@@ -3840,35 +3870,25 @@ function updateWinterHud() {
 }
 
 function updateDash() {
-  if (!$('dash')) return;
-  const dash = $('dash');
-  dash.style.display = CABIN ? 'block' : 'none';
-  if (!CABIN) return;
-  const sp = $('dashspeed');
-  if (sp) sp.textContent = Math.round(Math.abs(PHYS.speed) * 3.6);
-  const rt = $('dashroute');
-  if (rt) {
-    rt.textContent = ROUTE ? `№${ROUTE.ref} · ${ROUTE.from} → ${ROUTE.to}` : 'маршрут не выбран';
-  }
-  const nx = $('dashnext');
-  if (nx && ROUTE_SESSION) {
-    const info = ROUTE_SESSION.nextInfo();
-    nx.textContent = `${info.name} · ${Math.round(info.dist)} м · ${info.index + 1}/${info.count}`;
-  }
   const fl = $('dashflags');
-  if (fl) {
-    const flags = [];
-    flags.push(PHYS.onWire ? '⚡ провод' : '⚠ нет провода');
-    if (ROUTE_SESSION) {
-      if (ROUTE_SESSION.state.doors > 0) flags.push('🚪 двери');
-      if (ROUTE_SESSION.state.offRoute) flags.push('⚠ с маршрута');
-    }
-    if (TRIP) flags.push(`💰 ${Math.round(TRIP.trip.earnings)} ₽`);
-    if (TRIP && SCHEDULE && ROUTE_SESSION) {
-      const d = scheduleDelta(SCHEDULE, TRIP_CLOCK - SCHEDULE.start, ROUTE_SESSION.state.s);
-      flags.push(`${formatClock(TRIP_CLOCK)} · ${STATUS_TEXT[punctualityStatus(d)]} ${formatDelta(d)}`);
-    }
-    fl.textContent = flags.join(' · ');
+  if (!fl) return;
+  const flags = [];
+  if (ROUTE_SESSION) {
+    if (ROUTE_SESSION.state.doors > 0) flags.push('🚪 двери');
+    if (ROUTE_SESSION.state.offRoute) flags.push('⚠ с маршрута');
+  }
+  if (TRIP) flags.push(`💰 ${Math.round(TRIP.trip.earnings)} ₽`);
+  if (TRIP && SCHEDULE && ROUTE_SESSION) {
+    const d = scheduleDelta(SCHEDULE, TRIP_CLOCK - SCHEDULE.start, ROUTE_SESSION.state.s);
+    flags.push(`${formatClock(TRIP_CLOCK)} · ${STATUS_TEXT[punctualityStatus(d)]} ${formatDelta(d)}`);
+  }
+  fl.textContent = flags.join(' · ');
+
+  // карьера одной строкой: класс, деньги, рейсы
+  const cs = $('careerstat');
+  if (cs && CAREER) {
+    const line = careerLine(CAREER);
+    cs.textContent = `${line.rank} · ${line.money} ₽ · рейсов ${line.trips}`;
   }
 }
 
@@ -4045,20 +4065,27 @@ function buildRouteLine() {
 /** Ставим троллейбус на выбранный маршрут (по кнопке вождения или смене маршрута). */
 function startRouteFromHere() {
   if (!ROUTE_SESSION) return;
-  /* Ставим машину на первую точку нитки, под которой действительно есть дорога:
-   * раньше при неполных данных троллейбус оказывался в поле. */
-  let i0 = 0;
-  for (let i = 0; i < ROUTE.path.length - 1; i++) {
-    const rd = nearestRoadInfo(ROUTE.path[i][0], ROUTE.path[i][1]);
-    if (rd && rd.d <= rd.w / 2 + 3.0) { i0 = i; break; }
+  const st = planStart(ROUTE.path, nearestRoadInfo, busBlocked);
+  if (st) {
+    DRIVE.reset(st.x, -st.y, st.heading);
+    PHYS.x = DRIVE.x; PHYS.z = DRIVE.z; PHYS.heading = DRIVE.heading; PHYS.speed = 0;
+    ROUTE_SESSION = createRouteSession(ROUTE);
+    ROUTE_SESSION.snap(st.x, st.y);
+    CAM_SNAP = true;                                  // камера встаёт за машиной сразу
+    if (QS.get('debug')) {
+      console.log('старт маршрута: точка', st.index, 'дорога', st.road.w.toFixed(1) + ' м',
+        'отступ от оси', st.road.d.toFixed(1) + ' м', st.free ? '· место свободно' : '· ⚠ все места заняты');
+    }
+    return;
   }
-  const p = ROUTE.path[i0], q = ROUTE.path[Math.min(i0 + 1, ROUTE.path.length - 1)];
-  const heading = Math.atan2(-(q[1] - p[1]), q[0] - p[0]);
-  DRIVE.reset(p[0], -p[1], heading);
+  // совсем нет данных о дорогах — ставим на первую точку, но хотя бы с предупреждением
+  const p = ROUTE.path[0], q = ROUTE.path[1] || p;
+  DRIVE.reset(p[0], -p[1], Math.atan2(-(q[1] - p[1]), q[0] - p[0]));
   PHYS.x = DRIVE.x; PHYS.z = DRIVE.z; PHYS.heading = DRIVE.heading; PHYS.speed = 0;
   ROUTE_SESSION = createRouteSession(ROUTE);
   ROUTE_SESSION.snap(p[0], p[1]);
-  if (QS.get('debug')) console.log('старт маршрута с точки', i0, 'из', ROUTE.path.length);
+  CAM_SNAP = true;
+  if (QS.get('debug')) console.log('старт маршрута: дорог под ниткой не нашлось');
 }
 
 /** HUD и события маршрута — вызывается каждый кадр из updateDrive. */
@@ -4848,6 +4875,32 @@ window.__phys = PHYS;
 window.__peds = PEDS;
 window.__precip = PRECIP;
 window.__startDrive = () => startDrive();
+window.__pick = (nx, ny) => {           // nx, ny — доли экрана 0…1
+  const rc = new THREE.Raycaster();
+  rc.setFromCamera(new THREE.Vector2(nx * 2 - 1, -(ny * 2 - 1)), camera);
+  const hits = rc.intersectObjects(scene.children, true).slice(0, 4);
+  return hits.map(h => ({
+    d: +h.distance.toFixed(1),
+    type: h.object.type, geom: h.object.geometry ? h.object.geometry.type : '',
+    inst: h.instanceId !== undefined ? h.instanceId : null,
+    scale: h.object.scale ? [h.object.scale.x, h.object.scale.y, h.object.scale.z].map(v => +v.toFixed(2)) : null,
+    group: (() => { let o = h.object; while (o && o.parent && o.parent !== scene) o = o.parent; return o ? o.name : ''; })(),
+    color: h.object.material && h.object.material.color ? '#' + h.object.material.color.getHexString() : '',
+  }));
+};
+window.__dbg = () => {
+  const rd = (typeof nearestRoadInfo === 'function') ? nearestRoadInfo(PHYS.x, -PHYS.z) : null;
+  return {
+    driving: PHYS.driving, x: +PHYS.x.toFixed(1), z: +PHYS.z.toFixed(1),
+    speed: +PHYS.speed.toFixed(2), heading: +PHYS.heading.toFixed(3),
+    model: RIG ? 'glb' : 'proc', busVisible: !!(PHYS.bus && PHYS.bus.visible),
+    cam: [+camera.position.x.toFixed(1), +camera.position.y.toFixed(1), +camera.position.z.toFixed(1)],
+    road: rd ? { d: +rd.d.toFixed(2), w: rd.w } : null,
+    onWire: PHYS.onWire, route: ROUTE ? ROUTE.ref : null,
+    hits: DRIVE.hits, dbg: { ...DBG }, blocked: DRIVE.blocked ? DRIVE.blocked(PHYS.x, PHYS.z, PHYS.heading) : null,
+    fps: $('fps') ? $('fps').textContent : '',
+  };
+};
 window.__stopDrive = () => stopDrive();
 window.__traffic = TRAFFIC;
 window.__lights = LIGHTS;
