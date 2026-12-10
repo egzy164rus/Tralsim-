@@ -2694,8 +2694,11 @@ function startDrive() {
   if (hud) hud.style.display = 'block';
   const btn = $('drive');
   if (btn) btn.classList.add('on');
+  const ctaIn = $('drive-cta');
+  if (ctaIn) { ctaIn.classList.add('on'); ctaIn.textContent = '🚍 Выйти из-за руля'; }
   flash('Руль слева (1,5 оборота), газ и тормоз справа · W/S, A/D тоже работают · C — кабина · L — свет · P — дворники · Esc — выйти');
   if (ROUTE) startShift();
+  maybeShowHelp();
 }
 
 function stopDrive() {
@@ -2714,6 +2717,8 @@ function stopDrive() {
   if (hud) hud.style.display = 'none';
   const btn = $('drive');
   if (btn) btn.classList.remove('on');
+  const ctaOut = $('drive-cta');
+  if (ctaOut) { ctaOut.classList.remove('on'); ctaOut.textContent = '🚍 За руль'; }
 }
 
 let hitFlashT = 0;
@@ -2978,7 +2983,10 @@ function applyPreset(name) {
 const keys = new Set();
 addEventListener('keydown', e => {
   keys.add(e.code);
-  if (e.code === 'Escape') { if (PHYS.driving) stopDrive(); cancelRoad(); deselect(); }
+  if (e.code === 'Escape') {
+    if (document.body.classList.contains('modal-open')) { closeModal(); return; }
+    if (PHYS.driving) stopDrive(); cancelRoad(); deselect();
+  }
   if (e.code === 'KeyL' && PHYS.driving && RIG) {
     PHYS.headlights = !PHYS.headlights;
     RIG.setHeadlights(PHYS.headlights);
@@ -3398,6 +3406,11 @@ function wireUI() {
   if (drv) drv.addEventListener('click', () => {
     if (PHYS.driving) stopDrive(); else startDrive();
   });
+  // крупная кнопка «За руль» сверху панели — чтобы не искать её в «Редакторе»
+  const cta = $('drive-cta');
+  if (cta) cta.addEventListener('click', () => { if (PHYS.driving) stopDrive(); else startDrive(); });
+  const hcta = $('help-cta');
+  if (hcta) hcta.addEventListener('click', () => openModal('help'));
 
   // погода
   const weatherBtns = { 'w-clear': 'clear', 'w-rain': 'rain', 'w-snow': 'snow', 'w-winter': 'winter' };
@@ -3775,7 +3788,8 @@ function initCareerUI() {
     });
   }
   const ok = $('tripsum-ok');
-  if (ok) ok.addEventListener('click', () => { const el = $('tripsum'); if (el) el.style.display = 'none'; });
+  if (ok) ok.addEventListener('click', () => closeModal('tripsum'));
+  wireModals();
   updateCareerUI();
   if (QS.get('debug')) console.log('карьера:', careerLine(CAREER).rank, '| деньги', CAREER.money, '| опыт', CAREER.xp);
 }
@@ -3825,6 +3839,44 @@ function endShift() {
   updateCareerUI();
 }
 
+/** Показать модальное окно поверх сцены (руль и педали на время прячутся). */
+function openModal(id) {
+  const el = $(id), c = $('curtain');
+  if (!el) return;
+  el.style.display = 'block';
+  if (c) c.style.display = 'block';
+  document.body.classList.add('modal-open');
+  document.body.dataset.modal = id;
+}
+
+function closeModal(id) {
+  const el = id ? $(id) : $(document.body.dataset.modal || '');
+  if (el) el.style.display = 'none';
+  document.body.classList.remove('modal-open');
+  delete document.body.dataset.modal;
+  const c = $('curtain');
+  if (c && !document.querySelector('.modal[style*="block"]')) c.style.display = 'none';
+}
+
+/** Первый запуск за рулём: показываем короткую справку. */
+function maybeShowHelp() {
+  let seen = false;
+  try { seen = localStorage.getItem('cm_help_seen') === '1'; } catch (e) {}
+  if (!seen) setTimeout(() => openModal('help'), 500);
+}
+
+function wireModals() {
+  const ok = $('help-ok');
+  if (ok) ok.addEventListener('click', () => {
+    try { localStorage.setItem('cm_help_seen', '1'); } catch (e) {}
+    closeModal('help');
+  });
+  const hb = $('helpbtn');
+  if (hb) hb.addEventListener('click', () => openModal('help'));
+  const c = $('curtain');
+  if (c) c.addEventListener('click', () => closeModal());
+}
+
 function showTripSummary(res) {
   const box = $('tripsum');
   const body = $('tripsum-body');
@@ -3843,7 +3895,7 @@ function showTripSummary(res) {
   if (bon.length) rows.push('<span style="color:#7ad19b">бонусы: ' +
     bon.map(b => `${b.reason} (+${b.delta} ₽)`).join(', ') + '</span>');
   body.innerHTML = rows.join('<br>');
-  box.style.display = 'block';
+  openModal('tripsum');
 }
 
 /** Приборная панель в кабине и строка карьеры. */
@@ -4023,6 +4075,8 @@ function setRoute(i) {
   ROUTE = ROUTES.routes[i];
   ROUTE_SESSION = createRouteSession(ROUTE);
   SCHEDULE = createSchedule(ROUTE);
+  const rc = $('routecta');
+  if (rc) rc.textContent = `маршрут №${ROUTE.ref} · ${ROUTE.from} → ${ROUTE.to}`;
   updateScheduleHud();
   if (STOP_INFO.length) refreshStopBoards();     // табло: название, номера, ближайшие рейсы
   try { localStorage.setItem(ROUTE_KEY, String(ROUTE.id)); } catch (e) {}

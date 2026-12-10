@@ -197,7 +197,9 @@ export function createDrive(opts = {}) {
     } else {
       D.speed = -D.speed * 0.15; collided = true;
     }
-    if (collided) D.hits++;
+    // удар засчитываем только на ходу: если машина стоит вплотную (или внутри бокса),
+    // это не столкновение, иначе счётчик набивал десятки «столкновений» на месте
+    if (collided && Math.abs(D.speed) > 0.6) D.hits++;
     return { x: D.x, z: D.z, speed: D.speed, collided };
   };
 

@@ -32,24 +32,35 @@
   #routepause:empty{ display:none; }
   #dashtext{ font-size:12.5px; color:#ffd479; }
   #dashtext:empty{ display:none; }
-  /* кнопка «панель» и режим вождения */
-  #panelbtn{ position:fixed; left:14px; top:14px; z-index:41; display:none; align-items:center; gap:7px;
-             padding:8px 12px; border-radius:10px; border:1px solid var(--line); background:var(--panel);
-             color:var(--txt); font:13px/1 inherit; cursor:pointer; backdrop-filter:blur(14px); }
-  body.drive #panelbtn{ display:flex; }
-  body.drive #leftcol{ display:none; }
+  /* режим вождения: панель прячется в кнопку ☰, подсказка снизу убирается */
+  body.drive #leftcol{ display:none; bottom:152px; }
   body.drive.panel-open #leftcol{ display:flex; }
   body.drive #hint{ display:none; }
   body.drive #hud{ margin-top:44px; }
-  /* за рулём панель не залезает под руль и педали */
-  body.drive #leftcol{ bottom:152px; }
   body.panel-collapsed #leftcol, body.panel-collapsed #career{ display:none; }
-  body.panel-collapsed #panelbtn{ display:flex; }
+  /* модальные окна: справка и итоги смены — по центру, поверх всего, с затемнением */
+  #curtain{ position:fixed; inset:0; background:rgba(6,9,13,.6); backdrop-filter:blur(3px);
+            z-index:55; display:none; }
+  .modal{ position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); z-index:60;
+          width:min(540px, calc(100vw - 24px)); max-height:80vh; overflow-y:auto;
+          padding:16px 18px; text-align:left; display:none; }
+  .modal .seg button{ padding:10px 0; }
+  body.modal-open .drivepad{ display:none; }
+  #topbtns{ position:fixed; left:14px; top:14px; z-index:41; display:none; gap:8px; }
+  body.drive #topbtns{ display:flex; }
+  #topbtns button{ display:flex; align-items:center; gap:6px; padding:8px 12px; border-radius:10px;
+                   border:1px solid var(--line); background:var(--panel); color:var(--txt);
+                   font:13px/1 inherit; cursor:pointer; backdrop-filter:blur(14px); }
+  #topbtns #helpbtn{ padding:8px 11px; font-weight:700; }
+  .helpgrid{ display:grid; grid-template-columns:88px 1fr; gap:6px 10px; margin:10px 0 4px; font-size:13px; }
+  .helpgrid b{ display:inline-block; padding:1px 6px; border-radius:5px; background:rgba(255,255,255,.10); }
+  .helpgrid div:nth-child(even){ color:#c8d3df; }
   @media (max-width:760px){
     #leftcol{ width:calc(100vw - 28px); bottom:auto; max-height:calc(100vh - 120px); }
-    #drivehud{ top:8px; padding:7px 10px 8px; }
+    #drivehud{ top:56px; padding:7px 10px 8px; }
     #drivehud .dh-speed{ font-size:19px; }
-    #compass, #scale{ display:none; }
+    #routenow{ font-size:12.5px; }
+    #compass, #scale, #stats{ display:none; }
   }
   .panel{ position:fixed; background:var(--panel); border:1px solid var(--line);
           border-radius:12px; backdrop-filter:blur(14px); box-shadow:0 12px 32px rgba(0,0,0,.45); }
@@ -109,12 +120,21 @@
 <body>
 <div id="app"></div>
 
-<button id="panelbtn" title="Показать/скрыть панель слоёв"><span style="font-size:15px">☰</span> Панель</button>
+<div id="topbtns">
+  <button id="panelbtn" title="Показать/скрыть панель слоёв"><span style="font-size:15px">☰</span> Панель</button>
+  <button id="helpbtn" title="Управление и правила">?</button>
+</div>
 
 <div id="leftcol">
 <div class="panel" id="hud">
   <h1 id="title">Загрузка…</h1>
   <div class="sub" id="subtitle">данные OpenStreetMap</div>
+
+  <div class="seg" style="margin:0 0 8px">
+    <button id="drive-cta" class="on">🚍 За руль</button>
+    <button id="help-cta">Как играть</button>
+  </div>
+  <div class="k" id="routecta" style="margin:-4px 0 8px">маршрут не выбран</div>
 
   <div class="row"><label><input type="checkbox" id="t-b" checked> Здания</label></div>
   <div class="row"><label><input type="checkbox" id="t-r" checked> Дороги</label></div>
@@ -230,10 +250,10 @@
   <div id="dashtext"></div>
 </div>
 
-<div class="panel" id="tripsum" style="display:none; left:50%; top:50%; transform:translate(-50%,-50%); width:300px; text-align:left">
+<div class="panel modal" id="tripsum">
   <div class="k" style="font-size:15px;color:#dbe3ec;margin-bottom:6px">Смена закрыта</div>
   <div id="tripsum-body" style="font-size:13px;line-height:1.6">—</div>
-  <div class="row" style="margin-top:8px"><button id="tripsum-ok" style="width:100%">Продолжить</button></div>
+  <div class="seg" style="margin-top:10px"><button id="tripsum-ok" class="on">Продолжить</button></div>
 </div>
 
 <div class="panel" id="stats">
@@ -248,6 +268,28 @@
 </div>
 
 <div class="panel" id="hint"><span>WASD</span> — движение · <span>мышь</span> — обзор · <span>колесо</span> — зум · <span>клик</span> — дом</div>
+
+
+<div id="curtain"></div>
+
+<div class="panel modal" id="help">
+  <div class="k" style="font-size:15px;color:#dbe3ec">Как играть</div>
+  <div class="helpgrid">
+    <div><b>W</b> или <b>↑</b></div><div>газ — зелёная педаль справа снизу</div>
+    <div><b>S</b> или <b>↓</b></div><div>тормоз — красная педаль</div>
+    <div><b>A</b> / <b>D</b></div><div>руль — круг слева снизу (1,5 оборота в каждую сторону)</div>
+    <div><b>C</b></div><div>вид из кабины и обратно</div>
+    <div><b>L</b> / <b>P</b></div><div>фары / дворники</div>
+    <div><b>Esc</b></div><div>выйти из-за руля и закрыть смену</div>
+  </div>
+  <div class="k" style="margin-top:10px;line-height:1.5">
+    Цель рейса — довезти пассажиров до конечной. Останавливайтесь у павильонов: двери
+    откроются сами, стоянка 4 секунды — остановка засчитана. Держитесь провода
+    (⚡ сверху), не бейте машину и не съезжайте с нитки. «Стрелка» с расписанием сверху
+    показывает, идёте ли вы по графику. Заработанные деньги и опыт остаются в карьере.
+  </div>
+  <div class="seg" style="margin-top:12px"><button id="help-ok" class="on">Понятно, поехали</button></div>
+</div>
 
 <div id="loading"><div class="box">
   <div style="font-size:14px;margin-bottom:4px">Собираю район</div>
@@ -279,8 +321,19 @@ setTimeout(function () {
 <script>
 // PWA: офлайн-кэш. По file:// service worker недоступен — карта работает как обычно.
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  // если до этого страницей управлял старый воркер — после обновления перезагружаемся,
+  // иначе браузер смешивает новый index.html со старыми модулями из кэша
+  var hadController = !!navigator.serviceWorker.controller;
+  var reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', function () {
+    if (!hadController || reloaded) return;
+    reloaded = true;
+    location.reload();
+  });
   addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js').catch(() => { /* без офлайна тоже живём */ });
+    navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' })
+      .then((r) => r.update().catch(() => {}))
+      .catch(() => { /* без офлайна тоже живём */ });
   });
 }
 </script>

@@ -6,7 +6,7 @@
      подхватывались сразу, как только появился интернет.
    Чтобы сбросить кэш после обновления файлов — поменяйте VERSION. */
 
-const VERSION = 'chelyabinsk-3d-v8';
+const VERSION = 'chelyabinsk-3d-v9';
 const SHELL = [
   './',
   './index.html',
@@ -98,6 +98,21 @@ self.addEventListener('fetch', (e) => {
         return fresh;
       } catch (err) {
         return hit || Response.error();
+      }
+    })());
+    return;
+  }
+
+  // код (js/html) — network-first: после обновления сайта не бывает «смеси» версий
+  if (url.pathname.endsWith('.js') || url.pathname.endsWith('.html')) {
+    e.respondWith((async () => {
+      const cache = await caches.open(VERSION);
+      try {
+        const fresh = await fetch(req, { cache: 'no-cache' });
+        if (fresh && fresh.ok) cache.put(req, fresh.clone());
+        return fresh;
+      } catch (err) {
+        return (await cache.match(req)) || Response.error();
       }
     })());
     return;
