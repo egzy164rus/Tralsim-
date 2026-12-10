@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Игровая карта района · OSM → 3D</title>
+<meta name="theme-color" content="#0e1116">
+<meta name="description" content="Играбельная 3D-карта Курчатовско-Северо-Западного района Челябинска по данным OpenStreetMap: контактная сеть, светофоры, трафик и вождение троллейбуса.">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%23ffb454'/></svg>">
+<style>
+  :root{ --bg:#0e1116; --panel:rgba(16,20,26,.9); --line:rgba(255,255,255,.10);
+         --txt:#e8edf3; --dim:#93a1b0; --acc:#ffb454; }
+  *{ box-sizing:border-box; }
+  html,body{ margin:0; height:100%; overflow:hidden; background:var(--bg);
+             font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;
+             color:var(--txt); }
+  #app{ position:fixed; inset:0; }
+  canvas{ display:block; }
+  #drivehud.hit{ border-color:#e2453c; box-shadow:0 0 0 2px rgba(226,69,60,.45) inset; }
+  #drivehud.hit b{ color:#ff6b60; }
+  /* HUD вождения: одна компактная плашка сверху, шоссе не перекрывает */
+  #drivehud{ left:50%; top:12px; transform:translateX(-50%); width:min(560px, calc(100vw - 32px));
+             padding:9px 14px 10px; text-align:center; z-index:30; }
+  #drivehud .dh-top{ display:flex; align-items:baseline; justify-content:center; gap:10px; flex-wrap:wrap; }
+  #drivehud .dh-speed{ font-size:24px; font-weight:700; line-height:1.05; }
+  #drivehud .dh-speed span{ font-size:11px; font-weight:500; color:var(--dim); }
+  #routepause{ min-height:0; font-size:12px; }
+  #routepause:empty{ display:none; }
+  #dashtext{ font-size:12.5px; color:#ffd479; }
+  #dashtext:empty{ display:none; }
+  /* режим вождения: панель прячется в кнопку ☰, подсказка снизу убирается */
+  body.drive #leftcol{ display:none; bottom:152px; }
+  body.drive.panel-open #leftcol{ display:flex; }
+  body.drive #hint{ display:none; }
+  body.drive #hud{ margin-top:44px; }
+  body.panel-collapsed #leftcol, body.panel-collapsed #career{ display:none; }
+  /* модальные окна: справка и итоги смены — по центру, поверх всего, с затемнением */
+  #curtain{ position:fixed; inset:0; background:rgba(6,9,13,.6); backdrop-filter:blur(3px);
+            z-index:55; display:none; }
+  .modal{ position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); z-index:60;
+          width:min(540px, calc(100vw - 24px)); max-height:80vh; overflow-y:auto;
+          padding:16px 18px; text-align:left; display:none; }
+  .modal .seg button{ padding:10px 0; }
+  body.modal-open .drivepad{ display:none; }
+  #topbtns{ position:fixed; left:14px; top:14px; z-index:41; display:none; gap:8px; }
+  body.drive #topbtns{ display:flex; }
+  #topbtns button{ display:flex; align-items:center; gap:6px; padding:8px 12px; border-radius:10px;
+                   border:1px solid var(--line); background:var(--panel); color:var(--txt);
+                   font:13px/1 inherit; cursor:pointer; backdrop-filter:blur(14px); }
+  #topbtns #helpbtn{ padding:8px 11px; font-weight:700; }
+  .helpgrid{ display:grid; grid-template-columns:88px 1fr; gap:6px 10px; margin:10px 0 4px; font-size:13px; }
+  .helpgrid b{ display:inline-block; padding:1px 6px; border-radius:5px; background:rgba(255,255,255,.10); }
+  .helpgrid div:nth-child(even){ color:#c8d3df; }
+  @media (max-width:760px){
+    #leftcol{ width:calc(100vw - 28px); bottom:auto; max-height:calc(100vh - 120px); }
+    #drivehud{ top:56px; padding:7px 10px 8px; }
+    #drivehud .dh-speed{ font-size:19px; }
+    #routenow{ font-size:12.5px; }
+    #compass, #scale, #stats{ display:none; }
+  }
+  .panel{ position:fixed; background:var(--panel); border:1px solid var(--line);
+          border-radius:12px; backdrop-filter:blur(14px); box-shadow:0 12px 32px rgba(0,0,0,.45); }
+  /* левая колонка: панель слоёв и карьера стоят друг под другом и не наезжают */
+  #leftcol{ position:fixed; left:14px; top:14px; bottom:14px; width:290px; z-index:20;
+            display:flex; flex-direction:column; gap:10px; pointer-events:none; }
+  #leftcol > *{ pointer-events:auto; position:relative; left:auto; right:auto; top:auto; bottom:auto;
+                width:100%; flex:0 0 auto; }
+  #leftcol > #hud{ flex:1 1 auto; min-height:0; }
+  #hud{ position:relative; left:auto; top:auto; width:100%; padding:14px; flex:1 1 auto;
+        min-height:0; overflow-y:auto; }
+  #hud::-webkit-scrollbar{ width:6px; } #hud::-webkit-scrollbar-thumb{ background:rgba(255,255,255,.15); border-radius:3px; }
+  #hud h1{ margin:0 0 2px; font-size:15px; letter-spacing:.2px; }
+  #hud .sub{ color:var(--dim); font-size:11px; margin-bottom:10px; }
+  .row{ display:flex; align-items:center; justify-content:space-between; gap:8px; margin:4px 0; }
+  .row label{ display:flex; align-items:center; gap:8px; cursor:pointer; user-select:none; }
+  input[type=checkbox]{ appearance:none; width:34px; height:19px; border-radius:10px; flex:0 0 auto;
+      background:rgba(255,255,255,.13); position:relative; cursor:pointer; transition:.18s; }
+  input[type=checkbox]:checked{ background:var(--acc); }
+  input[type=checkbox]::after{ content:""; position:absolute; top:2px; left:2px; width:15px; height:15px;
+      border-radius:50%; background:#fff; transition:.18s; }
+  input[type=checkbox]:checked::after{ transform:translateX(15px); }
+  input[type=range]{ width:100%; accent-color:var(--acc); }
+  .seg{ display:flex; gap:6px; margin-top:8px; }
+  .seg button{ flex:1; padding:7px 0; border-radius:8px; border:1px solid var(--line);
+      background:rgba(255,255,255,.06); color:var(--txt); font-size:12px; cursor:pointer; }
+  .seg button:hover{ background:rgba(255,255,255,.13); }
+  .seg button.on{ background:var(--acc); color:#1a1204; border-color:transparent; font-weight:600; }
+  .seg.wrap{ flex-wrap:wrap; }
+  .seg.wrap button{ flex:0 0 calc(50% - 3px); }
+  .hr{ height:1px; background:var(--line); margin:11px 0 8px; }
+  .k{ color:var(--dim); font-size:11px; }
+  .k b{ color:var(--txt); }
+  select{ width:100%; margin-top:6px; padding:6px; border-radius:8px; background:rgba(255,255,255,.07);
+          color:var(--txt); border:1px solid var(--line); font-size:12px; }
+  #stats{ right:14px; top:14px; padding:10px 12px; font-size:11.5px; color:var(--dim); text-align:right; }
+  #stats b{ color:var(--txt); font-weight:600; }
+  #hint{ left:50%; transform:translateX(-50%); bottom:14px; padding:8px 14px; font-size:11.5px;
+         color:var(--dim); white-space:nowrap; max-width:calc(100vw - 32px); overflow:hidden;
+         text-overflow:ellipsis; transition:opacity .4s; }
+  #hint.fade{ opacity:0; pointer-events:none; }
+  #hint span{ color:var(--txt); }
+  #compass{ right:14px; bottom:14px; width:64px; height:64px; border-radius:50%; display:grid; place-items:center; }
+  #compass svg{ width:44px; height:44px; }
+  #scale{ right:92px; bottom:22px; padding:6px 10px; font-size:11px; color:var(--dim); }
+  #scale .bar{ height:4px; background:var(--txt); border-radius:2px; margin-top:4px; }
+  #loading{ position:fixed; inset:0; display:grid; place-items:center; background:#0e1116; z-index:50; transition:opacity .5s; }
+  #loading .box{ text-align:center; }
+  #loading .bar{ width:220px; height:3px; background:rgba(255,255,255,.14); border-radius:2px; overflow:hidden; margin:12px auto 0; }
+  #loading .bar i{ display:block; height:100%; width:0%; background:var(--acc); transition:width .2s; }
+  .tag{ display:inline-block; padding:1px 6px; border-radius:5px; background:rgba(255,180,84,.16); color:var(--acc); font-size:10.5px; }
+  #selbox{ margin-top:8px; padding:8px; border-radius:9px; background:rgba(255,180,84,.10); border:1px solid rgba(255,180,84,.25); }
+  #selinfo{ font-size:11.5px; margin-bottom:6px; }
+  .danger{ background:rgba(255,90,90,.18) !important; border-color:rgba(255,90,90,.4) !important; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<div id="topbtns">
+  <button id="panelbtn" title="Показать/скрыть панель слоёв"><span style="font-size:15px">☰</span> Панель</button>
+  <button id="helpbtn" title="Управление и правила">?</button>
+</div>
+
+<div id="leftcol">
+<div class="panel" id="hud">
+  <h1 id="title">Загрузка…</h1>
+  <div class="sub" id="subtitle">данные OpenStreetMap</div>
+
+  <div class="seg" style="margin:0 0 8px">
+    <button id="drive-cta" class="on">🚍 За руль</button>
+    <button id="help-cta">Как играть</button>
+  </div>
+  <div class="k" id="routecta" style="margin:-4px 0 8px">маршрут не выбран</div>
+
+  <div class="row"><label><input type="checkbox" id="t-b" checked> Здания</label></div>
+  <div class="row"><label><input type="checkbox" id="t-r" checked> Дороги</label></div>
+  <div class="row"><label><input type="checkbox" id="t-c" checked> Бордюры и тротуары</label></div>
+  <div class="row"><label><input type="checkbox" id="t-w" checked> Вода</label></div>
+  <div class="row"><label><input type="checkbox" id="t-g" checked> Парки и газоны</label></div>
+  <div class="row"><label><input type="checkbox" id="t-t" checked> Деревья и кусты</label></div>
+  <div class="row"><label><input type="checkbox" id="t-car" checked> Машины</label></div>
+  <div class="row"><label><input type="checkbox" id="t-lamp" checked> Фонари</label></div>
+  <div class="row"><label><input type="checkbox" id="t-traffic" checked> Трафик (ИИ)</label></div>
+  <div class="row"><label><input type="checkbox" id="t-lights" checked> Светофоры</label></div>
+  <div class="row"><label><input type="checkbox" id="t-stops" checked> Остановки</label></div>
+  <div class="row"><label><input type="checkbox" id="t-wire" checked> Контактная сеть</label></div>
+  <div class="row"><label><input type="checkbox" id="t-l" checked> Названия улиц</label></div>
+  <div class="row"><label><input type="checkbox" id="t-signs" checked> Дорожные знаки</label></div>
+  <div class="row"><label><input type="checkbox" id="t-peds" checked> Пешеходы</label></div>
+  <div class="row"><label><input type="checkbox" id="t-s" checked> Тени</label></div>
+
+  <div class="hr"></div>
+  <div class="k">Районы карты</div>
+  <div id="quadbox" class="quadbox"><span class="k">…</span></div>
+
+  <div class="hr"></div>
+  <div class="k">Троллейбус</div>
+  <select id="modelsel" style="width:100%;background:#1b2129;color:#dbe3ec;border:1px solid #2c3644;border-radius:6px;padding:5px;font:inherit"></select>
+  <div class="row"><span class="k" id="modelinfo">—</span></div>
+
+  <div class="hr"></div>
+  <div class="k">Маршрут троллейбуса</div>
+  <select id="routesel" style="width:100%;background:#1b2129;color:#dbe3ec;border:1px solid #2c3644;border-radius:6px;padding:5px;font:inherit"></select>
+  <div class="row"><span class="k" id="routeinfo">—</span></div>
+  <div class="row"><span class="k" id="scheduleinfo">—</span></div>
+  <div class="row"><label><input type="checkbox" id="t-route" checked> Нитка маршрута на карте</label></div>
+
+  <div class="hr"></div>
+  <div class="k">Высота зданий</div>
+  <input type="range" id="hscale" min="30" max="250" value="100">
+  <div class="row"><span class="k">масштаб ×<b id="hsv">1.00</b></span></div>
+
+  <div class="hr"></div>
+  <div class="k">Время суток <b id="timev">13:30</b></div>
+  <input type="range" id="time" min="0" max="24" step="0.25" value="13.5">
+  <div class="row"><label><input type="checkbox" id="autotime"> Авто (сутки за 1,5 мин)</label></div>
+
+  <div class="hr"></div>
+  <div class="k">Погода</div>
+  <div class="seg wrap">
+    <button id="w-clear" class="on">Ясно</button>
+    <button id="w-rain">Дождь</button>
+    <button id="w-snow">Снег</button>
+    <button id="w-winter">Зима</button>
+  </div>
+  <div class="row"><label><input type="checkbox" id="t-snowpiles"> Сугробы</label></div>
+  <div class="row"><label><input type="checkbox" id="t-gritter"> Разбрасыватель песка</label></div>
+  <div class="row"><span class="k" id="winterinfo">—</span></div>
+
+  <div class="seg">
+    <button id="v-top">План</button>
+    <button id="v-iso" class="on">Изометрия</button>
+    <button id="v-street">Улица</button>
+  </div>
+
+  <div class="hr"></div>
+  <div class="k">Редактор</div>
+  <div class="seg wrap">
+    <button id="tool-select" class="on">Выбор</button>
+    <button id="tool-del">Удалить</button>
+    <button id="tool-road">Дорога</button>
+    <button id="tool-pole">Столб</button>
+    <button id="tool-wire">Провод</button>
+    <button id="drive">Водить</button>
+  </div>
+  <div id="roadopts" style="display:none; margin-top:8px">
+    <div class="k">Полос: <b id="lanesv">2</b> · ширина <b id="roadw">7.6</b> м</div>
+    <input type="range" id="lanes" min="1" max="8" value="2">
+    <div class="k" style="margin-top:6px">Клик по земле — точка · двойной клик — завершить · Esc — отмена</div>
+  </div>
+
+  <div id="selbox" style="display:none">
+    <div id="selinfo">—</div>
+    <div class="k">Фасад дома</div>
+    <select id="seltex"></select>
+    <div class="seg"><button id="seldel" class="danger">Удалить дом</button></div>
+  </div>
+
+  <div class="hr"></div>
+  <div class="seg"><button id="engine">Движок: 3D</button><button id="snd">Звук: вкл</button></div>
+  <div class="seg"><button id="install" style="display:none">Установить приложение</button>
+    <button id="offline">Скачать офлайн</button></div>
+  <div class="k" id="offprog" style="margin-top:4px"></div>
+</div>
+
+<div class="panel" id="career">
+  <div class="k" style="margin:0 0 2px">Карьера</div>
+  <div class="k" id="careerstat" style="margin-bottom:3px">—</div>
+  <div id="careerline" style="font-size:13px">—</div>
+  <div style="height:6px;background:#1b2129;border-radius:3px;overflow:hidden;margin:6px 0">
+    <i id="careerbar" style="display:block;height:100%;width:0%;background:linear-gradient(90deg,#4a89dc,#7ad19b)"></i>
+  </div>
+  <div class="k" id="careerstats">—</div>
+  <div class="row" style="margin-top:6px"><button id="shifts" style="width:100%">Начать смену (вождение)</button></div>
+</div>
+</div><!-- /leftcol -->
+
+<div class="panel" id="drivehud" style="display:none">
+  <div class="dh-top">
+    <span class="dh-speed"><b id="drivespeed">0</b> <span>км/ч</span></span>
+    <span id="drivewire" style="font-size:12px;color:#7ad19b">⚡ на проводе</span>
+    <span id="dashflags" class="k">—</span>
+  </div>
+  <div id="routenow" style="font-size:13.5px;margin-top:3px">—</div>
+  <div id="routepause" class="k" style="color:#ffd479"></div>
+  <div id="dashtext"></div>
+</div>
+
+<div class="panel modal" id="tripsum">
+  <div class="k" style="font-size:15px;color:#dbe3ec;margin-bottom:6px">Смена закрыта</div>
+  <div id="tripsum-body" style="font-size:13px;line-height:1.6">—</div>
+  <div class="seg" style="margin-top:10px"><button id="tripsum-ok" class="on">Продолжить</button></div>
+</div>
+
+<div class="panel" id="stats">
+  <div><b id="fps">–</b> fps · <b id="tris">–</b> тр.</div>
+  <div id="area">–</div>
+</div>
+
+<div class="panel" id="scale"><span id="scaletxt">200 м</span><div class="bar" id="scalbar" style="width:80px"></div></div>
+
+<div class="panel" id="compass">
+  <svg viewBox="0 0 48 48"><g><path d="M24 6 L29 26 L24 22 L19 26 Z" fill="#ffb454"/><path d="M24 42 L19 26 L24 30 L29 26 Z" fill="#6b7885"/><text x="24" y="4.5" font-size="7" fill="#93a1b0" text-anchor="middle">С</text></g></svg>
+</div>
+
+<div class="panel" id="hint"><span>WASD</span> — движение · <span>мышь</span> — обзор · <span>колесо</span> — зум · <span>клик</span> — дом</div>
+
+
+<div id="curtain"></div>
+
+<div class="panel modal" id="help">
+  <div class="k" style="font-size:15px;color:#dbe3ec">Как играть</div>
+  <div class="helpgrid">
+    <div><b>W</b> или <b>↑</b></div><div>газ — зелёная педаль справа снизу</div>
+    <div><b>S</b> или <b>↓</b></div><div>тормоз — красная педаль</div>
+    <div><b>A</b> / <b>D</b></div><div>руль — круг слева снизу (1,5 оборота в каждую сторону)</div>
+    <div><b>C</b></div><div>вид из кабины и обратно</div>
+    <div><b>L</b> / <b>P</b></div><div>фары / дворники</div>
+    <div><b>Esc</b></div><div>выйти из-за руля и закрыть смену</div>
+  </div>
+  <div class="k" style="margin-top:10px;line-height:1.5">
+    Цель рейса — довезти пассажиров до конечной. Останавливайтесь у павильонов: двери
+    откроются сами, стоянка 4 секунды — остановка засчитана. Держитесь провода
+    (⚡ сверху), не бейте машину и не съезжайте с нитки. «Стрелка» с расписанием сверху
+    показывает, идёте ли вы по графику. Заработанные деньги и опыт остаются в карьере.
+  </div>
+  <div class="seg" style="margin-top:12px"><button id="help-ok" class="on">Понятно, поехали</button></div>
+</div>
+
+<div id="loading"><div class="box">
+  <div style="font-size:14px;margin-bottom:4px">Собираю район</div>
+  <div class="k" id="lmsg">читаю данные OSM…</div>
+  <div class="bar"><i id="lbar"></i></div>
+</div></div>
+
+<script>
+window.__bootOK = false;
+window.__fail = function (msg) {
+  var m = document.getElementById('lmsg'), b = document.getElementById('lbar');
+  if (m) m.innerHTML = '<span style="color:#ff8f8f">' + msg + '</span>';
+  if (b) b.style.background = '#ff6b6b';
+};
+addEventListener('error', function (e) {
+  window.__fail('Ошибка: ' + (e.message || e.type) + (e.filename ? ' — ' + e.filename.split('/').pop() : ''));
+}, true);
+addEventListener('unhandledrejection', function (e) {
+  var r = e.reason; window.__fail('Ошибка: ' + ((r && r.message) || r));
+});
+setTimeout(function () {
+  if (!window.__bootOK) window.__fail('Скрипт карты не загрузился. Обновите страницу.');
+}, 15000);
+</script>
+<script type="importmap">
+{ "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/" } }
+</script>
+<script type="module" src="./app.js"></script>
+<script>
+// PWA: офлайн-кэш. По file:// service worker недоступен — карта работает как обычно.
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  // если до этого страницей управлял старый воркер — после обновления перезагружаемся,
+  // иначе браузер смешивает новый index.html со старыми модулями из кэша
+  var hadController = !!navigator.serviceWorker.controller;
+  var reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', function () {
+    if (!hadController || reloaded) return;
+    reloaded = true;
+    location.reload();
+  });
+  addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' })
+      .then((r) => r.update().catch(() => {}))
+      .catch(() => { /* без офлайна тоже живём */ });
+  });
+}
+</script>
+</body>
+</html>
